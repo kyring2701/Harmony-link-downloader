@@ -68,6 +68,7 @@ pan/internal/provider/telegram/builtin/api.txt
 
 # HarmonyOS project
 .hvigor/
+.build/
 build/
 entry/build/
 oh_modules/

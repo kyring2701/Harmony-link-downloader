@@ -3,7 +3,8 @@ import {
   DownloadTask,
   DownloadTaskPatch,
   DownloadTaskSource,
-  DownloadTaskState
+  DownloadTaskState,
+  isTerminalState
 } from '../models/DownloadTask';
 
 interface RawTask {
@@ -22,6 +23,7 @@ interface RawTask {
   progress?: number;
   speedBps?: number;
   savePath?: string;
+  exportPath?: string;
   error?: string;
   tempFiles?: string[];
   createdAt?: number;
@@ -126,6 +128,7 @@ function normalize(raw: RawTask, index: number): DownloadTask {
     progress: progress,
     speedBps: raw.speedBps ?? 0,
     savePath: savePath,
+    exportPath: raw.exportPath ?? '',
     error: raw.error ?? '',
     tempFiles: raw.tempFiles ?? [],
     createdAt: raw.createdAt ?? time,
@@ -159,6 +162,7 @@ function applyPatch(task: DownloadTask, patch: DownloadTaskPatch): DownloadTask 
     progress: patch.progress ?? task.progress,
     speedBps: patch.speedBps ?? task.speedBps,
     savePath: patch.savePath ?? task.savePath,
+    exportPath: patch.exportPath ?? task.exportPath ?? '',
     error: patch.error ?? task.error,
     tempFiles: patch.tempFiles ?? task.tempFiles,
     createdAt: task.createdAt,
@@ -225,7 +229,22 @@ export class DownloadStore {
   add(task: DownloadTask): void {
     this.tasks.unshift(task);
     while (this.tasks.length > 100) {
-      this.tasks.pop();
+      // 只淘汰最旧的历史终态任务；活跃、暂停、排队和可恢复任务永不因上限被删。
+      let victim = -1;
+      for (let i = this.tasks.length - 1; i >= 0; i--) {
+        const t = this.tasks[i];
+        if (t.id === task.id) {
+          continue;
+        }
+        if (isTerminalState(t.state) && !t.resumable && !t.paused) {
+          victim = i;
+          break;
+        }
+      }
+      if (victim < 0) {
+        break;
+      }
+      this.tasks.splice(victim, 1);
     }
   }
 
@@ -251,26 +270,29 @@ export class DownloadStore {
   }
 
   /**
-   * 进程重启后，上次未结束的任务已没有执行者；显式标记失败，
-   * 避免任务列表永久显示“下载中/排队中”。返回是否有记录被修改。
+   * 进程重启后恢复任务状态：排队任务保持原状态与顺序（由 DownloadService
+   * 重新调度），暂停任务保持暂停；只有确实没有执行者的进行中任务标记为
+   * 可恢复的中断失败。返回是否有记录被修改。
    */
   markInterrupted(message: string): boolean {
     let changed = false;
     const now = Date.now();
     for (let i = 0; i < this.tasks.length; i++) {
       const t = this.tasks[i];
-      if (t.state !== DownloadTaskState.Completed && t.state !== DownloadTaskState.Failed &&
-        t.state !== DownloadTaskState.Cancelled && t.state !== DownloadTaskState.Paused) {
-        this.tasks.splice(i, 1, applyPatch(t, {
-          state: DownloadTaskState.Failed,
-          status: '已中断（应用重启）',
-          error: message,
-          speedBps: 0,
-          resumable: t.sourceUrl.length > 0,
-          completedAt: now
-        }));
-        changed = true;
+      if (t.state === DownloadTaskState.Queued || t.state === DownloadTaskState.Paused ||
+        isTerminalState(t.state)) {
+        continue;
       }
+      this.tasks.splice(i, 1, applyPatch(t, {
+        state: DownloadTaskState.Failed,
+        status: '已中断（应用重启）',
+        error: message,
+        speedBps: 0,
+        paused: false,
+        resumable: t.sourceUrl.length > 0,
+        completedAt: now
+      }));
+      changed = true;
     }
     return changed;
   }

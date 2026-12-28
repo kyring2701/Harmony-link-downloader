@@ -1,4 +1,7 @@
 import { zlib, BusinessError, pasteboard } from '@kit.BasicServicesKit';
+import { common } from '@kit.AbilityKit';
+import { systemShare } from '@kit.ShareKit';
+import { uniformTypeDescriptor as utd } from '@kit.ArkData';
 import { fileIo as fs, picker, fileUri } from '@kit.CoreFileKit';
 import { applyThemeMode, normalizeThemeMode, THEME_CHOICES, ThemeChoice, THEME_SYSTEM } from '../utils/Theme';
 import { PY_REV } from '../generated/PythonRev';
@@ -33,6 +36,7 @@ import {
   DownloadTaskState
 } from '../models/DownloadTask';
 import { PythonBridge } from '../services/PythonBridge';
+import { DownloadService, DownloadResult } from '../services/DownloadService';
 import { DownloadStore } from '../stores/DownloadStore';
 
 @Entry
@@ -83,6 +87,13 @@ struct Index {
   @State showHdr: boolean = true;
   @State wantSubs: boolean = true;
   @State themeMode: string = THEME_SYSTEM;
+  @State saveDir: string = '';
+  @State defaultRes: number = 0;
+  @State audioOnly: boolean = false;
+  @State audioQuality: string = 'best';
+  @State batchOpen: boolean = false;
+  @State batchUrls: string = '';
+  @State collectionSelected: number[] = [];
   @State biliLoggedIn: boolean = false;
   @State biliName: string = '';
   @State biliVip: string = '';
@@ -96,18 +107,27 @@ struct Index {
   private bridge: PythonBridge = new PythonBridge();
   private activeIndex: number = 0;
   private connOptions: number[] = [1, 4, 8, 16];
+  private resOptions: number[] = [0, 1080, 720, 480, 360];
   private codecLabels: string[] = ['兼容', '体积', '画质', 'H.264', 'H.265', 'AV1', 'VP9'];
   private codecValues: string[] = ['compat', 'quality', 'best', 'h264', 'h265', 'av1', 'vp9'];
   private store: DownloadStore = new DownloadStore();
+  private service: DownloadService = new DownloadService(new PythonBridge(), new DownloadStore());
   private activeTaskId: string = '';
-  private lastTaskPersist: number = 0;
-  private queue: string[] = [];
-  private restartedTaskIds: string[] = [];
   private parseRequestId: string = '';
   private parseCounter: number = 0;
+  private parseQueue: string[] = [];
+  private parseTotal: number = 0;
+  private parseDone: number = 0;
+  private parseFailed: number = 0;
+  private parseCurrentUrl: string = '';
+  private autoQueue: boolean = false;
   private filesDirPath: string = '';
+  private rawInputText: string = '';
 
   aboutToAppear(): void {
+    this.bridge = this.service.bridge;
+    this.store = this.service.store;
+    this.bindService();
     this.timer = setInterval(() => {
       this.poll();
     }, 400);
@@ -159,6 +179,12 @@ struct Index {
         throw new Error(initAck.error ?? '解析内核初始化失败');
       }
       this.ready = true;
+      this.service.filesDir = filesDir;
+      this.service.saveDir = this.saveDir;
+      this.service.wantSubs = this.wantSubs;
+      this.service.attachContext(ctx as common.UIAbilityContext);
+      this.service.restore();
+      this.tasks = this.store.list();
       this.status = '就绪，粘贴链接开始解析';
       this.loadHistory();
       this.refreshBiliStatus();
@@ -179,743 +205,365 @@ struct Index {
     }
     const text = this.sharedText;
     this.sharedText = '';
-    const match = text.match(/https?:\/\/[^\s，。；！？、）】》"'<>()\[\]]+/);
-    if (!match) {
-      this.status = '分享内容中没有找到链接';
-      return;
-    }
-    this.url = match[0];
     this.page = 'home';
     this.drawerOpen = false;
-    if (this.parsing) {
-      this.status = '已接收分享链接，当前解析完成后会自动继续';
-      return;
-    }
-    this.status = '已接收分享链接，正在解析…';
-    this.extract();
+    this.submitInput(text, true);
   }
 
   private poll(): void {
     if (!this.ready) {
       return;
     }
-    try {
-      const reply = this.bridge.poll();
-      if (!reply.ok) {
-        this.status = '轮询失败: ' + (reply.error ?? '未知错误');
-        return;
-      }
-      const events = reply.events ?? [];
-      for (const ev of events) {
-        this.handleEvent(ev);
-      }
-    } catch (e) {
-      const err = e as BusinessError;
-      this.status = '桥接错误: ' + (err.message ?? String(e));
-    }
+    this.service.pollEvents();
   }
 
-  private clearActive(): void {
-    this.activeTaskId = '';
-    this.activeKey = '';
-    this.activeIndex = 0;
-    this.activeTitle = '';
-    this.busy = false;
-    this.taskType = '';
-  }
-
-  private handleEvent(ev: PortEvent): void {
-    if (ev.event === 'progress') {
-      this.handleProgress(ev);
-    } else if (ev.event === 'parsed') {
-      if (ev.request_id && ev.request_id.length > 0 && ev.request_id !== this.parseRequestId) {
-        return;
-      }
-      this.parseRequestId = '';
-      this.parsing = false;
-      this.handleParsed(ev.data ?? {});
-      this.loadHistory();
-    } else if (ev.event === 'paused') {
-      this.handlePaused(ev.data ?? {}, ev.task_id ?? '');
-    } else if (ev.event === 'download_done') {
-      this.handleDownload(ev.data ?? {}, ev.task_id ?? '');
-      this.loadHistory();
-    } else if (ev.event === 'error') {
-      this.handleWorkerError(ev);
-    }
-  }
-
-  private handleProgress(ev: PortEvent): void {
-    const taskId = (ev.task_id && ev.task_id.length > 0) ? ev.task_id : this.activeTaskId;
-    if (taskId.length === 0) {
-      return;
-    }
-    const task = this.store.get(taskId);
-    if (!task) {
-      return;
-    }
-    const done = ev.done ?? 0;
-    const total = ev.total ?? 0;
-    const speed = ev.speed ?? 0;
-    const stage = ev.stage ?? '';
-    const resolving = stage.indexOf('重新解析') >= 0 || stage.indexOf('核对原链接') >= 0;
-    const merging = stage.indexOf('合并') >= 0 || stage.indexOf('合流') >= 0;
-    let state = DownloadTaskState.Downloading;
-    let status = '下载中';
-    if (resolving) {
-      state = DownloadTaskState.Resolving;
-      status = stage;
-    }
-    if (merging) {
-      state = DownloadTaskState.Merging;
-      status = '正在无损合流…';
-    }
-    const percent = total > 0 ? Math.min(100, Math.floor(done * 100 / total)) : task.progress;
-    const prevState = task.state;
-    const updated = this.store.update(taskId, {
-      state: state,
-      status: status,
-      downloadedBytes: done,
-      totalBytes: total,
-      progress: percent,
-      speedBps: speed,
-      error: '',
-      paused: false,
-      resumable: true
-    });
-    if (!updated) {
-      return;
-    }
-    if (taskId === this.activeTaskId) {
-      this.progress = percent;
-      if (resolving && done === 0) {
-        this.progressText = stage;
-      } else {
-        this.progressText = (done / 1048576).toFixed(1) + ' MB' +
-          (total > 0 ? ' / ' + (total / 1048576).toFixed(1) + ' MB' : '') +
-          (speed > 0 ? ' · ' + (speed / 1048576).toFixed(2) + ' MB/s' : '') +
-          (stage.length > 0 ? ' · ' + stage : '');
-      }
-      this.status = status;
-    }
-    if (prevState !== state || state === DownloadTaskState.Merging) {
+  private bindService(): void {
+    const svc = this.service;
+    svc.onTasksChanged = () => {
       this.tasks = this.store.list();
+    };
+    svc.onActiveChanged = () => {
+      this.busy = svc.busy;
+      this.progress = svc.progress;
+      this.progressText = svc.progressText;
+      this.activeTitle = svc.activeTitle;
+      this.activeTaskId = svc.activeTaskId;
+      this.activeKey = svc.activeKey;
+      this.activeIndex = svc.activeIndex;
+    };
+    svc.onStatus = (text: string) => {
+      this.status = text;
+    };
+    svc.persistTasks = () => {
       this.persistTasks();
-    } else {
-      const now = Date.now();
-      if (now - this.lastTaskPersist >= 1500) {
-        this.lastTaskPersist = now;
-        this.tasks = this.store.list();
-        this.persistTasks();
+    };
+    svc.onHistoryChanged = () => {
+      if (this.ready) {
+        this.loadHistory();
       }
-    }
+    };
+    svc.onParsed = (ev: PortEvent) => {
+      this.handleParsedEvent(ev);
+    };
+    svc.onParseError = (ev: PortEvent) => {
+      this.handleParseError(ev);
+    };
+    svc.onResult = (res: DownloadResult) => {
+      this.lastTitle = res.title;
+      this.files = res.files;
+      this.subtitleFiles = res.subs;
+      this.note = res.note;
+      this.progress = 100;
+      this.status = res.status;
+      if (res.error.length > 0) {
+        this.status = res.status + '：' + res.error;
+      }
+      this.loadHistory();
+    };
   }
 
-  private handleParsed(data: PortData): void {
+  private handleParsedEvent(ev: PortEvent): void {
+    if (ev.request_id && ev.request_id.length > 0 && ev.request_id !== this.parseRequestId) {
+      return;
+    }
+    this.handleParsed(ev.data ?? {}, ev.request_id ?? '');
+  }
+
+  private handleParseError(ev: PortEvent): void {
+    if (ev.request_id && ev.request_id.length > 0 && ev.request_id !== this.parseRequestId) {
+      return;
+    }
+    this.handleParsed({ error: ev.message ?? '解析失败', body: '' }, ev.request_id ?? '');
+  }
+
+  private handleParsed(data: PortData, requestId: string): void {
     if (data.error) {
-      this.cards = [];
-      this.selIndices = [];
+      this.parseFailed++;
       this.note = data.body ?? '';
       this.status = '解析失败: ' + data.error;
-      return;
-    }
-    let list: VideoInfo[] = [];
-    if (data.videos && data.videos.length > 0) {
-      list = data.videos;
-    } else if (data.key) {
-      list = [data];
-    }
-    this.cards = list;
-    const picked: number[] = [];
-    for (let i = 0; i < list.length; i++) {
-      picked.push(0);
-    }
-    this.selIndices = picked;
-    this.note = data.notice ?? '';
-    const pl = data.playlist;
-    if (pl) {
-      this.playlistData = pl;
-      if (list.length === 0) {
+    } else {
+      let list: VideoInfo[] = [];
+      if (data.videos && data.videos.length > 0) {
+        list = data.videos;
+      } else if (data.key) {
+        list = [data];
+      }
+      if (list.length > 0) {
+        if (this.autoQueue) {
+          for (let i = 0; i < list.length; i++) {
+            this.service.enqueue(list[i], this.pickDefaultIndex(list[i]), this.parseCurrentUrl);
+          }
+        } else {
+          const merged: VideoInfo[] = this.cards.slice();
+          for (let i = 0; i < list.length; i++) {
+            merged.push(list[i]);
+          }
+          this.cards = merged;
+          const picked: number[] = [];
+          for (let i = 0; i < merged.length; i++) {
+            picked.push(this.pickDefaultIndex(merged[i]));
+          }
+          this.selIndices = picked;
+        }
+      }
+      if ((data.notice ?? '').length > 0) {
+        this.note = data.notice ?? '';
+      }
+      const pl = data.playlist;
+      if (pl && this.cards.length === 0) {
+        this.playlistData = pl;
         if (this.openPlaylist(pl)) {
           this.status = '这是一个播放列表，请选择要解析的视频';
         }
-        return;
       }
     }
-    if (list.length === 0) {
-      this.status = data.playlist ? '这是一个合集/播放列表' : '没有解析出可下载的内容';
-    } else {
-      this.status = '解析成功，共 ' + list.length + ' 个视频，请选择清晰度' +
-        (pl ? '（另有播放列表）' : '');
+    this.parseDone++;
+    if (!this.parsing) {
+      this.parsing = true;
     }
-  }
-
-  private handlePaused(data: PortData, taskId: string): void {
-    const id = taskId.length > 0 ? taskId : this.activeTaskId;
-    const task = id.length > 0 ? this.store.get(id) : null;
-    if (id.length > 0) {
-      const dir = data.task_dir ?? '';
-      const updated = this.store.update(id, {
-        state: DownloadTaskState.Paused,
-        status: '已暂停',
-        error: '',
-        speedBps: 0,
-        paused: true,
-        resumable: true,
-        parseKey: data.key ?? (task ? task.parseKey : ''),
-        optionIndex: typeof data.index === 'number' ? data.index : (task ? task.optionIndex : 0),
-        tempFiles: dir.length > 0 ? [dir] : []
-      });
-      if (updated) {
-        this.tasks = this.store.list();
-      }
-    }
-    if (id === this.activeTaskId) {
-      this.clearActive();
-      this.progressText = '';
-      this.status = '已暂停，可在「任务」页继续';
-    }
-    this.persistTasks();
-    this.pumpQueue();
-  }
-
-  private handleDownload(data: PortData, taskId: string = ''): void {
-    const id = taskId.length > 0 ? taskId : this.activeTaskId;
-    const task = id.length > 0 ? this.store.get(id) : null;
-    if (data.error) {
-      const message = data.error;
-      const cancelled = data.cancelled === true;
-      const resumable = task !== null && (task.sourceUrl.length > 0 || task.parseKey.length > 0);
-      if (id.length > 0) {
-        this.store.update(id, {
-          state: cancelled ? DownloadTaskState.Cancelled : DownloadTaskState.Failed,
-          status: cancelled ? '已取消' : '下载失败: ' + message,
-          error: cancelled ? '' : message,
-          speedBps: 0,
-          paused: false,
-          resumable: resumable,
-          completedAt: Date.now()
-        });
-        this.tasks = this.store.list();
-      }
-      if (id === this.activeTaskId) {
-        this.clearActive();
-        this.progressText = '';
-        this.status = cancelled ? '已取消下载' : '下载失败: ' + message;
-      }
-      this.persistTasks();
-      this.pumpQueue();
-      return;
-    }
-    const key = data.key ?? (task ? task.parseKey : '');
-    const optIndex = typeof data.index === 'number' ? data.index : (task ? task.optionIndex : 0);
-    const title = data.title ?? (task ? task.title : (this.activeTitle.length > 0 ? this.activeTitle : '未命名'));
-    this.progress = 100;
-    this.files = data.files ?? [];
-    const rawSubs = data.subs as Object[] | undefined;
-    const parsedSubs: SubFile[] = [];
-    if (rawSubs) {
-      for (let i = 0; i < rawSubs.length; i++) {
-        const sub = rawSubs[i] as SubFile;
-        if (sub.path) {
-          parsedSubs.push(sub);
-        }
-      }
-    }
-    this.subtitleFiles = parsedSubs;
-    this.note = data.note ?? '';
-    this.lastTitle = title;
-    let taskStatus = '已完成';
-    let taskState = DownloadTaskState.Completed;
-    let taskError = '';
-    if (this.files.length > 1) {
-      const dir = data.task_dir ?? (task ? task.outDir : '');
-      const merged = dir + '/merged.mp4';
-      this.status = '正在无损合并音视频…';
-      if (id.length > 0) {
-        const merging = this.store.update(id, {
-          state: DownloadTaskState.Merging,
-          status: '正在无损合并音视频…',
-          speedBps: 0
-        });
-        if (merging) {
-          this.tasks = this.store.list();
-          this.persistTasks();
-        }
-      }
-      try {
-        const result = this.bridge.remux(this.files[0], this.files[1], merged);
-        if (result === 'OK') {
-          this.files = [merged];
-          this.status = '下载完成（已无损合并音视频）';
-          taskStatus = '已合并音视频';
-        } else {
-          this.status = '下载完成，但合流失败: ' + result;
-          taskStatus = '已下载（合流失败）';
-          taskState = DownloadTaskState.Failed;
-          taskError = '合流失败: ' + result;
-        }
-      } catch (e) {
-        const err = e as BusinessError;
-        this.status = '下载完成，但合流异常: ' + (err.message ?? String(e));
-        taskStatus = '已下载（合流异常）';
-        taskState = DownloadTaskState.Failed;
-        taskError = '合流异常: ' + (err.message ?? String(e));
-      }
-    } else {
-      this.status = '下载完成';
-    }
-    const savePath = this.files.length > 0 ? this.files[0] : '';
-    const slash = savePath.lastIndexOf('/');
-    const filename = slash >= 0 ? savePath.substring(slash + 1) : savePath;
-    if (id.length > 0) {
-      const updated = this.store.update(id, {
-        state: taskState,
-        status: taskStatus,
-        error: taskError,
-        path: this.files.join('\n'),
-        subs: this.subtitleFiles.slice(),
-        progress: 100,
-        speedBps: 0,
-        savePath: savePath,
-        filename: filename,
-        completedAt: Date.now(),
-        paused: false,
-        resumable: false,
-        parseKey: key,
-        optionIndex: optIndex,
-        optionTag: data.tag ?? (task ? task.optionTag : ''),
-        outDir: data.task_dir ?? (task ? task.outDir : ''),
-        tempFiles: []
-      });
-      if (updated) {
-        this.tasks = this.store.list();
-      }
-    }
-    if (id === this.activeTaskId) {
-      this.clearActive();
-      this.progressText = '';
-    }
-    this.persistTasks();
-    if (this.files.length > 0 && key.length > 0) {
-      try {
-        let size = 0;
-        try {
-          size = fs.statSync(this.files[0]).size;
-        } catch (e) {
-          size = 0;
-        }
-        this.callBridge('history_add', '{"key":' + JSON.stringify(key) +
-          ',"index":' + optIndex +
-          ',"uri":' + JSON.stringify(this.files[0]) + ',"size":' + size + '}');
-      } catch (e) {
-      }
-    }
-    this.pumpQueue();
-  }
-
-  private handleWorkerError(ev: PortEvent): void {
-    if (ev.phase === 'parse' || (ev.phase !== 'download' && ev.task_id === undefined)) {
-      if (ev.request_id && this.parseRequestId && ev.request_id !== this.parseRequestId) {
-        return;
-      }
+    const total = this.parseTotal;
+    if (this.parseDone >= total || this.parseQueue.length === 0) {
       this.parsing = false;
       this.parseRequestId = '';
-      this.status = '失败: ' + (ev.message ?? '未知错误');
+      const okCount = this.parseDone - this.parseFailed;
+      if (this.autoQueue) {
+        this.status = total > 1 ? ('批量完成：' + okCount + ' / ' + total + ' 个链接已加入下载队列' +
+          (this.parseFailed > 0 ? ('，' + this.parseFailed + ' 个失败') : '')) :
+          '已加入下载队列';
+        this.autoQueue = false;
+      } else if (this.cards.length > 0) {
+        this.status = total > 1 ? ('批量解析完成：成功 ' + okCount + ' / ' + total + ' 个链接，共 ' +
+          this.cards.length + ' 个视频') : '解析成功，共 ' + this.cards.length + ' 个视频，请选择清晰度';
+      } else if (this.status.indexOf('解析失败') < 0) {
+        this.status = '没有解析出可下载的内容';
+      }
+      this.loadHistory();
       return;
     }
-    const id = (ev.task_id && ev.task_id.length > 0) ? ev.task_id : this.activeTaskId;
-    const message = ev.message ?? '未知错误';
-    const task = id.length > 0 ? this.store.get(id) : null;
-    if (id.length > 0) {
-      this.store.update(id, {
-        state: DownloadTaskState.Failed,
-        status: '下载失败: ' + message,
-        error: message,
-        speedBps: 0,
-        paused: false,
-        resumable: task !== null && task.sourceUrl.length > 0,
-        completedAt: Date.now()
-      });
-      this.tasks = this.store.list();
+    this.parseNext();
+  }
+
+  /** 按设置挑选默认选项：仅音频 / 默认清晰度 / 默认音频质量。 */
+  private pickDefaultIndex(info: VideoInfo): number {
+    const opts = info.options ?? [];
+    if (opts.length === 0) {
+      return 0;
     }
-    if (id === this.activeTaskId) {
-      this.clearActive();
-      this.progressText = '';
-      this.status = '下载失败: ' + message;
+    if (this.audioOnly) {
+      let best = -1;
+      let compact = -1;
+      for (let i = 0; i < opts.length; i++) {
+        const o = opts[i];
+        const kind = o.kind ?? '';
+        const tag = (o.tag ?? '') + ' ' + (o.label ?? '');
+        if (kind === 'audio' || tag.indexOf('音频') >= 0 || tag.indexOf('Audio') >= 0) {
+          if (this.audioQuality === 'compact') {
+            if (compact < 0 || tag.indexOf('试听') >= 0 || tag.indexOf('低') >= 0) {
+              compact = i;
+            }
+          } else if (best < 0 || tag.indexOf('无损') >= 0 || tag.indexOf('FLAC') >= 0 ||
+            tag.indexOf('高') >= 0 || tag.indexOf('优先') >= 0) {
+            best = i;
+          }
+        }
+      }
+      if (this.audioQuality === 'compact') {
+        return compact >= 0 ? compact : (best >= 0 ? best : 0);
+      }
+      return best >= 0 ? best : (compact >= 0 ? compact : 0);
     }
-    this.persistTasks();
-    this.pumpQueue();
+    if (this.defaultRes > 0) {
+      for (let i = 0; i < opts.length; i++) {
+        const o = opts[i];
+        if ((o.kind ?? 'video') !== 'video') {
+          continue;
+        }
+        const m = ((o.tag ?? '') + ' ' + (o.label ?? '')).match(/(\d{3,4})\s*[pP]/);
+        if (m) {
+          const h = Number(m[1]);
+          if (h > 0 && h <= this.defaultRes) {
+            return i;
+          }
+        }
+      }
+    }
+    return 0;
+  }
+
+  private parseNext(): void {
+    if (this.parseQueue.length === 0) {
+      this.parsing = false;
+      this.parseRequestId = '';
+      this.status = '解析完成';
+      return;
+    }
+    const next = this.parseQueue.shift() as string;
+    this.parseCurrentUrl = next;
+    this.parseCounter++;
+    const req = 'parse-' + Date.now().toString() + '-' + this.parseCounter.toString();
+    this.parseRequestId = req;
+    this.parsing = true;
+    this.status = this.parseTotal > 1 ?
+      ('正在解析第 ' + (this.parseDone + 1).toString() + ' / ' + this.parseTotal.toString() + ' 个链接…') : '解析中…';
+    const ack = this.bridge.parse(next, req);
+    if (!ack.ok) {
+      this.parseFailed++;
+      this.parseDone++;
+      this.status = '解析启动失败: ' + (ack.error ?? '未知错误');
+      if (this.parseQueue.length > 0) {
+        this.parseNext();
+      } else {
+        this.parsing = false;
+        this.parseRequestId = '';
+      }
+    }
   }
 
   private extract(): void {
     if (this.parsing) {
+      this.status = '当前链接仍在解析，请稍候';
+      return;
+    }
+    this.submitInput(this.url, false);
+  }
+
+  private startBatchParse(): void {
+    if (this.parsing) {
+      this.status = '当前仍在解析，请稍候';
       return;
     }
     if (!this.ready) {
-      this.status = '内核尚未就绪，请稍候';
+      this.status = '解析内核尚未就绪';
       return;
     }
-    if (this.url.trim().length === 0) {
-      this.status = '请先输入链接';
+    const res = this.bridge.extractLinks(this.batchUrls);
+    const urls = res.urls ?? [];
+    if (!res.ok || urls.length === 0) {
+      this.status = (res.error && res.error.length > 0) ? res.error : '没有识别到有效链接，请粘贴视频、网盘或分享链接';
       return;
     }
-    this.parseCounter += 1;
-    const requestId = 'req-' + Date.now().toString(36) + '-' + this.parseCounter.toString();
-    try {
-      const ack = this.bridge.parse(this.url.trim(), requestId);
-      if (!ack.ok) {
-        this.status = '解析启动失败: ' + (ack.error ?? '未知错误');
-        return;
+    this.rawInputText = this.batchUrls;
+    this.batchUrls = urls.join('\n');
+    this.extractMany(urls);
+  }
+
+  /** 手动输入、粘贴按钮、系统分享、历史重解析共用的统一入口。 */
+  private submitInput(text: string, queueWhileParsing: boolean = false): void {
+    const raw = text ?? '';
+    if (raw.trim().length === 0) {
+      this.status = '请先粘贴链接或分享文本';
+      return;
+    }
+    if (!this.ready) {
+      this.status = '解析内核尚未就绪';
+      return;
+    }
+    if (this.parsing && !queueWhileParsing) {
+      this.status = '当前链接仍在解析，请稍候';
+      return;
+    }
+    const res = this.bridge.extractLinks(raw);
+    const urls = res.urls ?? [];
+    if (!res.ok || urls.length === 0) {
+      this.status = (res.error && res.error.length > 0) ? res.error : '没有识别到有效链接，请粘贴视频、网盘或分享链接';
+      return;
+    }
+    this.rawInputText = raw;
+    this.url = urls[0];
+    if (urls.length > 1) {
+      this.batchUrls = urls.join('\n');
+    }
+    if (this.parsing) {
+      let added = 0;
+      for (let i = 0; i < urls.length; i++) {
+        const u = urls[i];
+        if (u === this.parseCurrentUrl || this.parseQueue.indexOf(u) >= 0) {
+          continue;
+        }
+        this.parseQueue.push(u);
+        this.parseTotal++;
+        added++;
       }
-      this.parseRequestId = requestId;
-      this.cards = [];
-      this.selIndices = [];
-      this.files = [];
-      this.subtitleFiles = [];
-      this.note = '';
-      this.lastTitle = '';
-      this.playlistData = null;
+      this.status = added > 0 ? ('已接收 ' + added.toString() + ' 个链接，将按顺序解析') : '这些链接已在解析队列中';
+      return;
+    }
+    this.extractMany(urls);
+  }
+
+  private extractMany(urls: string[], autoQueue: boolean = false): void {
+    this.cards = [];
+    this.selIndices = [];
+    this.files = [];
+    this.subtitleFiles = [];
+    this.note = '';
+    this.lastTitle = '';
+    this.parseQueue = urls.slice();
+    this.parseTotal = urls.length;
+    this.parseDone = 0;
+    this.parseFailed = 0;
+    this.autoQueue = autoQueue;
+    if (autoQueue) {
       this.collectionOpen = false;
-      if (!this.busy) {
-        this.progress = 0;
-        this.progressText = '';
-      }
-      this.parsing = true;
-      this.status = this.busy ? '解析中…（后台继续下载）' : '解析中…';
-    } catch (e) {
-      const err = e as BusinessError;
-      this.status = '桥接错误: ' + (err.message ?? String(e));
     }
+    this.batchOpen = false;
+    this.parsing = true;
+    this.parseNext();
   }
 
   private startDownload(info: VideoInfo, optIndex: number): void {
     if (!this.ready) {
+      this.status = '内核尚未就绪';
       return;
     }
-    if (this.parsing) {
-      this.status = '正在解析新链接，请稍候';
+    if (optIndex < 0 || optIndex >= (info.options ?? []).length) {
+      this.status = '请选择要下载的清晰度';
       return;
     }
-    const now = Date.now();
-    const id = 'py-' + now.toString(36) + '-' + Math.floor(Math.random() * 46656).toString(36);
-    const opts = info.options ?? [];
-    let optionTag = '';
-    let contentType = 'video';
-    if (opts.length > 0) {
-      const chosen = opts[Math.min(optIndex, opts.length - 1)];
-      optionTag = chosen.tag ?? '';
-      if (chosen.kind === 'audio') {
-        contentType = 'audio';
-      }
-    }
-    const sourceUrl = (info.url && info.url.length > 0) ? info.url : this.url.trim();
-    const filesDir = this.filesDirPath.length > 0 ? this.filesDirPath : getContext(this).filesDir;
-    const task: DownloadTask = {
-      id: id,
-      source: DownloadTaskSource.Python,
-      state: DownloadTaskState.Queued,
-      title: info.title ?? '未命名',
-      path: '',
-      status: this.busy ? '排队中' : '准备下载…',
-      time: now,
-      subs: [],
-      contentType: contentType,
-      filename: '',
-      downloadedBytes: 0,
-      totalBytes: 0,
-      progress: 0,
-      speedBps: 0,
-      savePath: '',
-      error: '',
-      tempFiles: [],
-      createdAt: now,
-      completedAt: 0,
-      paused: false,
-      resumable: true,
-      sourceUrl: sourceUrl,
-      parseKey: info.key ?? '',
-      optionIndex: optIndex,
-      optionTag: optionTag,
-      choice: '',
-      outDir: filesDir + '/downloads/task-' + id
-    };
-    this.store.add(task);
-    this.tasks = this.store.list();
-    this.persistTasks();
-    if (this.busy) {
-      this.queue.push(id);
-      this.status = '已加入下载队列（排队 ' + this.queue.length.toString() + ' 个）';
-      return;
-    }
-    this.startTask(task);
-  }
-
-  private startTask(task: DownloadTask): void {
-    if (task.parseKey.length === 0) {
-      this.store.update(task.id, {
-        state: DownloadTaskState.Failed,
-        status: '解析结果已失效，请重新解析',
-        error: '缺少解析结果',
-        speedBps: 0,
-        completedAt: Date.now()
-      });
-      this.tasks = this.store.list();
-      this.persistTasks();
-      this.status = '下载启动失败: 缺少解析结果';
-      this.pumpQueue();
-      return;
-    }
-    const ack = this.bridge.download(task.parseKey, task.optionIndex, this.wantSubs, task.outDir, task.id, task.optionTag);
-    if (!ack.ok) {
-      this.store.update(task.id, {
-        state: DownloadTaskState.Failed,
-        status: '启动失败: ' + (ack.error ?? '未知错误'),
-        error: ack.error ?? '未知错误',
-        speedBps: 0,
-        completedAt: Date.now()
-      });
-      this.tasks = this.store.list();
-      this.persistTasks();
-      this.status = '下载启动失败: ' + (ack.error ?? '未知错误');
-      this.pumpQueue();
-      return;
-    }
-    this.activeTaskId = task.id;
-    this.activeKey = task.parseKey;
-    this.activeIndex = task.optionIndex;
-    this.activeTitle = task.title;
-    this.busy = true;
-    this.taskType = 'download';
-    this.progress = task.progress;
-    this.progressText = '';
-    this.status = '准备下载…';
-    this.store.update(task.id, {
-      state: DownloadTaskState.Queued,
-      status: '准备下载…',
-      error: '',
-      paused: false
-    });
-    this.tasks = this.store.list();
-    this.persistTasks();
-  }
-
-  private startRestartTask(task: DownloadTask): void {
-    if (task.sourceUrl.length === 0) {
-      this.store.update(task.id, {
-        state: DownloadTaskState.Failed,
-        status: '缺少原链接，请重新解析',
-        error: '缺少原链接',
-        completedAt: Date.now()
-      });
-      this.tasks = this.store.list();
-      this.persistTasks();
-      this.status = '无法续传：缺少原链接，请重新解析';
-      return;
-    }
-    const ack = this.bridge.restartDownload(task.sourceUrl, task.optionIndex, task.optionTag,
-      this.wantSubs, task.outDir, task.id);
-    if (!ack.ok) {
-      this.store.update(task.id, {
-        state: DownloadTaskState.Failed,
-        status: '启动失败: ' + (ack.error ?? '未知错误'),
-        error: ack.error ?? '未知错误',
-        speedBps: 0,
-        completedAt: Date.now()
-      });
-      this.tasks = this.store.list();
-      this.persistTasks();
-      this.status = '续传启动失败: ' + (ack.error ?? '未知错误');
-      this.pumpQueue();
-      return;
-    }
-    this.activeTaskId = task.id;
-    this.activeKey = task.parseKey;
-    this.activeIndex = task.optionIndex;
-    this.activeTitle = task.title;
-    this.busy = true;
-    this.taskType = 'download';
-    this.progress = task.progress;
-    this.progressText = '';
-    this.status = '重新解析原链接…';
-    this.store.update(task.id, {
-      state: DownloadTaskState.Resolving,
-      status: '重新解析原链接…',
-      error: '',
-      paused: false
-    });
-    this.tasks = this.store.list();
-    this.persistTasks();
-  }
-
-  private pumpQueue(): void {
-    if (this.busy) {
-      return;
-    }
-    while (this.queue.length > 0) {
-      const id = this.queue.shift();
-      if (!id) {
-        continue;
-      }
-      const task = this.store.get(id);
-      if (!task || task.state !== DownloadTaskState.Queued) {
-        continue;
-      }
-      if (this.restartedTaskIds.indexOf(id) >= 0 || task.parseKey.length === 0) {
-        this.startRestartTask(task);
-      } else {
-        this.startTask(task);
-      }
-      return;
+    this.files = [];
+    this.subtitleFiles = [];
+    this.note = '';
+    this.lastTitle = '';
+    const id = this.service.enqueue(info, optIndex, this.url);
+    if (id.length === 0) {
+      this.status = '加入下载队列失败';
     }
   }
 
   private pauseTask(): void {
-    if (!this.busy) {
-      return;
-    }
-    try {
-      this.bridge.pause();
-      this.status = '正在暂停…';
-      if (this.activeTaskId.length > 0) {
-        const updated = this.store.update(this.activeTaskId, { status: '正在暂停…', speedBps: 0 });
-        if (updated) {
-          this.tasks = this.store.list();
-          this.persistTasks();
-        }
-      }
-    } catch (e) {
-      const err = e as BusinessError;
-      this.status = '暂停失败: ' + (err.message ?? String(e));
-    }
+    this.service.pauseActive();
   }
 
   private cancelTask(): void {
-    if (!this.busy) {
-      return;
-    }
-    try {
-      this.bridge.cancel();
-      this.status = '正在取消…';
-      if (this.activeTaskId.length > 0) {
-        const updated = this.store.update(this.activeTaskId, { status: '正在取消…', speedBps: 0 });
-        if (updated) {
-          this.tasks = this.store.list();
-          this.persistTasks();
-        }
-      }
-    } catch (e) {
-      const err = e as BusinessError;
-      this.status = '取消失败: ' + (err.message ?? String(e));
-    }
+    this.service.cancelActive();
   }
 
   private resumeTask(task: DownloadTask): void {
-    if (!this.ready) {
-      this.status = '内核尚未就绪，请稍候';
-      return;
-    }
-    if (task.parseKey.length === 0 && task.sourceUrl.length === 0) {
-      this.status = '缺少原链接或解析结果，请重新解析';
-      return;
-    }
-    const useRestart = this.restartedTaskIds.indexOf(task.id) >= 0 || task.parseKey.length === 0 ||
-      ((task.state === DownloadTaskState.Failed || task.state === DownloadTaskState.Cancelled) &&
-        task.sourceUrl.length > 0);
-    if (useRestart && this.restartedTaskIds.indexOf(task.id) < 0) {
-      this.restartedTaskIds.push(task.id);
-    }
-    if (this.busy) {
-      this.store.update(task.id, {
-        state: DownloadTaskState.Queued,
-        status: '排队中（等待续传）',
-        error: '',
-        paused: false,
-        resumable: true,
-        speedBps: 0
-      });
-      if (this.queue.indexOf(task.id) < 0) {
-        this.queue.push(task.id);
-      }
-      this.tasks = this.store.list();
-      this.persistTasks();
-      this.status = '已加入续传队列（排队 ' + this.queue.length.toString() + ' 个）';
-      return;
-    }
-    this.store.update(task.id, {
-      state: DownloadTaskState.Queued,
-      status: useRestart ? '重新解析原链接…' : '准备继续…',
-      error: '',
-      paused: false,
-      resumable: true
-    });
-    this.tasks = this.store.list();
-    const fresh = this.store.get(task.id);
-    if (!fresh) {
-      return;
-    }
-    if (useRestart) {
-      this.startRestartTask(fresh);
-    } else {
-      this.startTask(fresh);
-    }
+    this.service.resumeTask(task.id);
   }
 
   private cancelQueuedTask(task: DownloadTask): void {
-    if (task.id === this.activeTaskId) {
-      this.cancelTask();
-      return;
-    }
-    const qi = this.queue.indexOf(task.id);
-    if (qi >= 0) {
-      this.queue.splice(qi, 1);
-    }
-    if (task.state === DownloadTaskState.Queued) {
-      this.store.update(task.id, {
-        state: DownloadTaskState.Cancelled,
-        status: '已取消排队',
-        error: '',
-        completedAt: Date.now()
-      });
-      this.tasks = this.store.list();
-      this.persistTasks();
-    }
+    this.service.cancelQueuedTask(task.id);
   }
 
   private removeTask(index: number): void {
-    const t = this.tasks[index];
-    if (!t) {
-      return;
-    }
-    if (t.id === this.activeTaskId) {
-      this.status = '请先暂停或取消当前下载，再删除该任务';
-      return;
-    }
-    const qi = this.queue.indexOf(t.id);
-    if (qi >= 0) {
-      this.queue.splice(qi, 1);
-    }
-    this.store.removeAt(index);
-    this.tasks = this.store.list();
-    this.persistTasks();
+    this.service.removeTask(index);
   }
 
   private clearTasks(): void {
-    if (this.busy) {
-      this.status = '请先暂停或取消当前下载，再清空任务记录';
-      return;
-    }
-    this.queue = [];
-    this.restartedTaskIds = [];
-    this.store.clear();
-    this.tasks = [];
-    this.persistTasks();
+    this.service.clearTasks();
+  }
+
+  private pauseAllTasks(): void {
+    this.service.pauseAll();
+  }
+
+  private resumeAllTasks(): void {
+    this.service.resumeAll();
   }
 
   private queuedCount(): number {
-    return this.queue.length;
+    return this.service.queuedCount();
   }
-
   private pasteAndParse(): void {
     if (this.parsing) {
       return;
@@ -928,7 +576,7 @@ struct Index {
         return;
       }
       this.url = text;
-      this.extract();
+      this.submitInput(text, false);
     } catch (e) {
       const err = e as BusinessError;
       this.status = '读取剪贴板失败: ' + (err.message ?? String(e));
@@ -1056,6 +704,7 @@ struct Index {
     this.collectionLoading = false;
     this.collectionNote = '';
     this.collectionEntries = entries;
+    this.collectionSelected = [];
     this.collectionTitle = title.length > 0 ? title : '选集';
     this.collectionKind = kind;
     this.collectionCurrent = current;
@@ -1121,6 +770,7 @@ struct Index {
       return false;
     }
     this.collectionEntries = entries;
+    this.collectionSelected = [];
     this.collectionTitle = finalTitle.length > 0 ? finalTitle : '选集';
     this.collectionKind = finalKind;
     this.collectionCurrent = finalCurrent;
@@ -1348,6 +998,18 @@ struct Index {
       if (s.themeMode !== undefined) {
         this.themeMode = normalizeThemeMode(s.themeMode);
       }
+      if (s.saveDir !== undefined) {
+        this.saveDir = s.saveDir;
+      }
+      if (s.defaultRes !== undefined && this.resOptions.indexOf(s.defaultRes) >= 0) {
+        this.defaultRes = s.defaultRes;
+      }
+      if (s.audioOnly !== undefined) {
+        this.audioOnly = s.audioOnly;
+      }
+      if (s.audioQuality === 'best' || s.audioQuality === 'compact') {
+        this.audioQuality = s.audioQuality;
+      }
     } catch (e) {
     }
   }
@@ -1359,6 +1021,10 @@ struct Index {
       showHdr: this.showHdr,
       wantSubs: this.wantSubs,
       themeMode: this.themeMode,
+      saveDir: this.saveDir,
+      defaultRes: this.defaultRes,
+      audioOnly: this.audioOnly,
+      audioQuality: this.audioQuality
     };
     this.writeText('settings.json', JSON.stringify(s));
   }
@@ -1376,19 +1042,7 @@ struct Index {
     const txt = this.readText('tasks.json');
     this.tasks = this.store.load(txt);
     if (this.store.markInterrupted('应用重启时下载进程已结束')) {
-      this.tasks = this.store.list();
       this.persistTasks();
-    }
-    this.queue = [];
-    this.restartedTaskIds = [];
-    this.activeTaskId = '';
-    this.busy = false;
-    this.taskType = '';
-    for (let i = 0; i < this.tasks.length; i++) {
-      const t = this.tasks[i];
-      if (t.state === DownloadTaskState.Paused || t.status.indexOf('已中断（应用重启）') >= 0) {
-        this.restartedTaskIds.push(t.id);
-      }
     }
   }
 
@@ -1570,7 +1224,153 @@ struct Index {
 
   private changeWantSubs(on: boolean): void {
     this.wantSubs = on;
+    this.service.wantSubs = on;
     this.persistSettings();
+  }
+
+  private refreshDefaultSelections(): void {
+    if (this.autoQueue) {
+      return;
+    }
+    const picked: number[] = [];
+    for (let i = 0; i < this.cards.length; i++) {
+      picked.push(this.pickDefaultIndex(this.cards[i]));
+    }
+    this.selIndices = picked;
+  }
+
+  private changeDefaultRes(res: number): void {
+    this.defaultRes = res;
+    this.persistSettings();
+    this.refreshDefaultSelections();
+    this.status = res > 0 ? ('默认清晰度已设为 ' + res.toString() + 'P') : '默认清晰度已设为自动（最高可用）';
+  }
+
+  private changeAudioOnly(on: boolean): void {
+    this.audioOnly = on;
+    this.persistSettings();
+    this.refreshDefaultSelections();
+    this.status = on ? '已开启仅音频下载（解析结果默认选择音频）' : '已关闭仅音频下载';
+  }
+
+  private changeAudioQuality(q: string): void {
+    this.audioQuality = q;
+    this.persistSettings();
+    this.refreshDefaultSelections();
+    this.status = q === 'compact' ? '默认音频质量已设为省流量（较小体积）' : '默认音频质量已设为高音质（优先无损）';
+  }
+
+  private async pickSaveDir(): Promise<void> {
+    try {
+      const opts = new picker.DocumentSelectOptions();
+      opts.maxSelectNumber = 1;
+      opts.selectMode = picker.DocumentSelectMode.FOLDER;
+      const uris = await new picker.DocumentViewPicker(getContext(this)).select(opts);
+      if (!uris || uris.length === 0) {
+        this.status = '未选择保存目录';
+        return;
+      }
+      this.saveDir = uris[0];
+      this.service.saveDir = this.saveDir;
+      this.persistSettings();
+      this.status = '保存目录已设置，新完成的任务会另存到该目录';
+    } catch (e) {
+      const err = e as BusinessError;
+      this.status = '选择保存目录失败: ' + (err.message ?? String(e));
+    }
+  }
+
+  private resetSaveDir(): void {
+    this.saveDir = '';
+    this.service.saveDir = '';
+    this.persistSettings();
+    this.status = '已恢复默认保存目录（应用沙箱）';
+  }
+
+  private shareFile(path: string, title: string, kind: string): void {
+    if (path.length === 0) {
+      return;
+    }
+    try {
+      let type: string = utd.UniformDataType.VIDEO;
+      if (kind === 'audio') {
+        type = utd.UniformDataType.AUDIO;
+      } else if (kind === 'image') {
+        type = utd.UniformDataType.IMAGE;
+      }
+      const data: systemShare.SharedData = new systemShare.SharedData({
+        utd: type,
+        uri: fileUri.getUriFromPath(path),
+        title: title.length > 0 ? title : this.baseName(path)
+      });
+      const controller: systemShare.ShareController = new systemShare.ShareController(data);
+      const context = getContext(this) as common.UIAbilityContext;
+      controller.show(context, {
+        previewMode: systemShare.SharePreviewMode.DEFAULT,
+        selectionMode: systemShare.SelectionMode.SINGLE
+      }).catch((err: BusinessError) => {
+        this.status = '分享失败: ' + (err.message ?? String(err));
+      });
+    } catch (e) {
+      const err = e as BusinessError;
+      this.status = '分享失败: ' + (err.message ?? String(e));
+    }
+  }
+
+  private isEntrySelected(idx: number): boolean {
+    return this.collectionSelected.indexOf(idx) >= 0;
+  }
+
+  private toggleEntry(idx: number): void {
+    const next = this.collectionSelected.slice();
+    const at = next.indexOf(idx);
+    if (at >= 0) {
+      next.splice(at, 1);
+    } else {
+      next.push(idx);
+    }
+    this.collectionSelected = next;
+  }
+
+  private selectAllEntries(): void {
+    const all: number[] = [];
+    for (let i = 0; i < this.collectionEntries.length; i++) {
+      if ((this.collectionEntries[i].url ?? '').length > 0) {
+        all.push(i);
+      }
+    }
+    this.collectionSelected = all;
+  }
+
+  private clearSelectedEntries(): void {
+    this.collectionSelected = [];
+  }
+
+  private enqueueSelectedEntries(): void {
+    if (this.collectionSelected.length === 0) {
+      this.status = '请先勾选要下载的视频';
+      return;
+    }
+    if (this.parsing) {
+      this.status = '当前仍在解析，请稍候再试';
+      return;
+    }
+    const urls: string[] = [];
+    const sorted = this.collectionSelected.slice();
+    sorted.sort((a: number, b: number) => a - b);
+    for (let i = 0; i < sorted.length; i++) {
+      const entry = this.collectionEntries[sorted[i]];
+      if (entry && (entry.url ?? '').length > 0) {
+        urls.push(entry.url ?? '');
+      }
+    }
+    if (urls.length === 0) {
+      this.status = '所选条目没有可用链接';
+      return;
+    }
+    this.page = 'home';
+    this.collectionSelected = [];
+    this.extractMany(urls, true);
   }
 
   private visibleSections(kind: string): SectionRec[] {
@@ -1914,7 +1714,7 @@ struct Index {
           .fontColor($r('app.color.ds_text_tertiary'))
           .width('100%')
       }
-      if (this.busy && this.taskType === 'download') {
+      if (this.busy) {
         Progress({ value: this.progress, total: 100, type: ProgressType.Linear })
           .width('100%')
           .color($r('app.color.ds_primary'))
@@ -1924,6 +1724,51 @@ struct Index {
           .fontSize(11)
           .fontColor($r('app.color.ds_warning_text'))
           .width('100%')
+      }
+    }
+    .width('100%')
+    .padding(12)
+    .borderRadius(12)
+    .backgroundColor($r('app.color.ds_card_bg'))
+
+
+    Column({ space: 8 }) {
+      Row({ space: 8 }) {
+        Text('批量下载')
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.ds_text_primary'))
+          .layoutWeight(1)
+        Text(this.batchOpen ? '收起' : '多链接输入')
+          .fontSize(12)
+          .fontColor($r('app.color.ds_primary_text'))
+          .padding({ top: 6, bottom: 6, left: 8, right: 8 })
+          .onClick(() => {
+            this.batchOpen = !this.batchOpen;
+          })
+      }
+      .width('100%')
+      if (this.batchOpen) {
+        TextArea({ placeholder: '每行粘贴一个视频链接，可一次解析多条并逐条加入下载队列…', text: this.batchUrls })
+          .caretColor($r('app.color.ds_primary'))
+          .height(110)
+          .fontSize(12)
+          .borderRadius(10)
+          .backgroundColor($r('app.color.ds_page_bg'))
+          .border({ width: 1, color: $r('app.color.ds_divider') })
+          .enabled(!this.parsing)
+          .onChange((value: string) => {
+            this.batchUrls = value;
+          })
+        Button(this.parsing ? '正在批量解析…' : '解析全部链接')
+          .height(38)
+          .fontSize(12)
+          .backgroundColor($r('app.color.ds_button'))
+          .fontColor($r('app.color.ds_on_primary'))
+          .enabled(!this.parsing)
+          .onClick(() => {
+            this.startBatchParse();
+          })
       }
     }
     .width('100%')
@@ -2074,14 +1919,28 @@ struct Index {
           this.url = value;
         })
       Row({ space: 6 }) {
-        Button('粘贴')
+        // 鸿蒙系统剪贴板需通过安全控件 PasteButton 获得一次性读取授权；
+        // 普通 Button 调用 getDataSync() 在 API 26 上会读不到内容。
+        PasteButton({ icon: PasteIconStyle.LINES, text: PasteDescription.PASTE, buttonType: ButtonType.Capsule })
+          .height(36)
+          .fontSize(12)
+          .backgroundColor($r('app.color.ds_chip_bg'))
+          .fontColor($r('app.color.ds_text_secondary'))
+          .onClick((event: ClickEvent, result: PasteButtonOnClickResult) => {
+            if (result === PasteButtonOnClickResult.SUCCESS) {
+              this.pasteAndParse();
+            } else {
+              this.status = '剪贴板授权失败，请重试或长按输入框粘贴';
+            }
+          })
+        Button(this.batchOpen ? '收起' : '批量')
           .height(36)
           .fontSize(12)
           .backgroundColor($r('app.color.ds_chip_bg'))
           .fontColor($r('app.color.ds_text_secondary'))
           .enabled(!this.parsing)
           .onClick(() => {
-            this.pasteAndParse();
+            this.batchOpen = !this.batchOpen;
           })
         Toggle({ type: ToggleType.Switch, isOn: this.wantSubs })
         .selectedColor($r('app.color.ds_primary'))
@@ -2362,6 +2221,31 @@ struct Index {
         .fontColor($r('app.color.ds_text_secondary'))
         .width('100%')
     }
+    if (this.tasks.length > 0) {
+      Row({ space: 8 }) {
+        Button(this.service.isQueuePausedAll() ? '全部继续' : '全部暂停')
+          .height(36)
+          .fontSize(12)
+          .backgroundColor($r('app.color.ds_selected_bg'))
+          .fontColor($r('app.color.ds_primary_text'))
+          .onClick(() => {
+            if (this.service.isQueuePausedAll()) {
+              this.resumeAllTasks();
+            } else {
+              this.pauseAllTasks();
+            }
+          })
+        Button('清理已完成/失败/取消记录')
+          .height(36)
+          .fontSize(12)
+          .backgroundColor($r('app.color.ds_chip_bg'))
+          .fontColor($r('app.color.ds_text_secondary'))
+          .onClick(() => {
+            this.clearTasks();
+          })
+      }
+      .width('100%')
+    }
     ForEach(this.tasks, (t: DownloadTask, i: number) => {
       Column({ space: 4 }) {
         Row({ space: 8 }) {
@@ -2390,11 +2274,19 @@ struct Index {
             .fontColor($r('app.color.ds_text_muted'))
             .width('100%')
         }
-        Text(t.path)
-          .fontSize(11)
-          .fontColor($r('app.color.ds_text_tertiary'))
-          .width('100%')
-          .copyOption(CopyOptions.LocalDevice)
+        if ((t.exportPath ?? '').length > 0) {
+          Text('已另存到所选目录：' + (t.exportPath ?? ''))
+            .fontSize(11)
+            .fontColor($r('app.color.ds_success_text'))
+            .width('100%')
+        }
+        if (t.path.length > 0) {
+          Text(t.path)
+            .fontSize(11)
+            .fontColor($r('app.color.ds_text_tertiary'))
+            .width('100%')
+            .copyOption(CopyOptions.LocalDevice)
+        }
         Text(this.recordTime(t.time / 1000))
           .fontSize(11)
           .fontColor($r('app.color.ds_text_muted'))
@@ -2437,13 +2329,22 @@ struct Index {
               })
           }
           if (t.path.length > 0) {
-            Button('播放')
+            Button('打开')
               .height(32)
               .fontSize(11)
               .backgroundColor($r('app.color.ds_button'))
               .fontColor($r('app.color.ds_on_primary'))
               .onClick(() => {
                 this.playFile(t.path, t.title);
+              })
+            Button('分享')
+              .height(32)
+              .fontSize(11)
+              .backgroundColor($r('app.color.ds_selected_bg'))
+              .fontColor($r('app.color.ds_primary_text'))
+              .onClick(() => {
+                const target = (t.exportPath ?? '').length > 0 ? ((t.exportPath ?? '').split('\n')[0]) : t.path;
+                this.shareFile(target.indexOf('file://') === 0 ? t.path : target, t.title, t.contentType);
               })
             Button('导出 / 另存为')
               .height(32)
@@ -2489,7 +2390,7 @@ struct Index {
       .backgroundColor($r('app.color.ds_card_bg'))
     }, (t: DownloadTask, i: number) => t.id + '|' + t.state + '|' + t.progress + '|' + t.status + '|' + t.downloadedBytes)
     if (this.tasks.length > 0) {
-      Button('清空任务记录')
+      Button('清理终态任务记录（保留进行中、暂停和可恢复任务）')
         .height(38)
         .fontSize(12)
         .backgroundColor($r('app.color.ds_chip_bg'))
@@ -2780,6 +2681,119 @@ struct Index {
       .backgroundColor($r('app.color.ds_card_bg'))
 
       Column({ space: 10 }) {
+        Text('下载默认值')
+          .fontSize(14)
+          .fontColor($r('app.color.ds_text_primary'))
+          .width('100%')
+        Text('默认清晰度：新解析的视频优先选择不超过该高度的最高档；自动表示最高可用。')
+          .fontSize(11)
+          .fontColor($r('app.color.ds_text_muted'))
+          .width('100%')
+        Flex({ wrap: FlexWrap.Wrap }) {
+          ForEach(this.resOptions, (res: number) => {
+            Text(res === 0 ? '自动（最高）' : res.toString() + 'P')
+              .fontSize(12)
+              .fontColor(this.defaultRes === res ? $r('app.color.ds_primary_text') : $r('app.color.ds_text_secondary'))
+              .backgroundColor(this.defaultRes === res ? $r('app.color.ds_selected_bg') : $r('app.color.ds_chip_bg'))
+              .borderRadius(8)
+              .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+              .margin({ right: 6, bottom: 4 })
+              .onClick(() => {
+                this.changeDefaultRes(res);
+              })
+          }, (res: number) => 'res' + res)
+        }
+        Row({ space: 10 }) {
+          Column({ space: 4 }) {
+            Text('仅音频下载（默认）')
+              .fontSize(13)
+              .fontColor($r('app.color.ds_text_primary'))
+            Text('解析结果默认选中音频格式；仍可在结果卡片中手动切换回视频。')
+              .fontSize(11)
+              .fontColor($r('app.color.ds_text_muted'))
+          }
+          .layoutWeight(1)
+          Toggle({ type: ToggleType.Switch, isOn: this.audioOnly })
+          .selectedColor($r('app.color.ds_primary'))
+          .switchPointColor($r('app.color.ds_on_primary'))
+            .onChange((isOn: boolean) => {
+              this.changeAudioOnly(isOn);
+            })
+        }
+        .width('100%')
+        if (this.audioOnly) {
+          Text('默认音频质量')
+            .fontSize(12)
+            .fontColor($r('app.color.ds_text_secondary'))
+            .width('100%')
+          Row({ space: 8 }) {
+            Text('高音质（优先无损）')
+              .fontSize(12)
+              .fontColor(this.audioQuality === 'best' ? $r('app.color.ds_primary_text') : $r('app.color.ds_text_secondary'))
+              .backgroundColor(this.audioQuality === 'best' ? $r('app.color.ds_selected_bg') : $r('app.color.ds_chip_bg'))
+              .borderRadius(8)
+              .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+              .onClick(() => {
+                this.changeAudioQuality('best');
+              })
+            Text('省流量（较小体积）')
+              .fontSize(12)
+              .fontColor(this.audioQuality === 'compact' ? $r('app.color.ds_primary_text') : $r('app.color.ds_text_secondary'))
+              .backgroundColor(this.audioQuality === 'compact' ? $r('app.color.ds_selected_bg') : $r('app.color.ds_chip_bg'))
+              .borderRadius(8)
+              .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+              .onClick(() => {
+                this.changeAudioQuality('compact');
+              })
+          }
+        }
+      }
+      .width('100%')
+      .padding(12)
+      .borderRadius(12)
+      .backgroundColor($r('app.color.ds_card_bg'))
+
+      Column({ space: 10 }) {
+        Text('保存目录')
+          .fontSize(14)
+          .fontColor($r('app.color.ds_text_primary'))
+          .width('100%')
+        Text('默认保存在应用沙箱。可选择系统授权的文件夹，新完成的任务会自动另存一份到该目录。')
+          .fontSize(11)
+          .fontColor($r('app.color.ds_text_muted'))
+          .width('100%')
+        Text(this.saveDir.length > 0 ? ('当前目录：' + this.saveDir) : '当前目录：应用沙箱（默认）')
+          .fontSize(11)
+          .fontColor($r('app.color.ds_text_body'))
+          .width('100%')
+          .copyOption(CopyOptions.LocalDevice)
+        Row({ space: 8 }) {
+          Button(this.saveDir.length > 0 ? '更改目录' : '选择保存目录')
+            .height(34)
+            .fontSize(12)
+            .backgroundColor($r('app.color.ds_selected_bg'))
+            .fontColor($r('app.color.ds_primary_text'))
+            .onClick(() => {
+              this.pickSaveDir();
+            })
+          if (this.saveDir.length > 0) {
+            Button('恢复默认')
+              .height(34)
+              .fontSize(12)
+              .backgroundColor($r('app.color.ds_chip_bg'))
+              .fontColor($r('app.color.ds_text_secondary'))
+              .onClick(() => {
+                this.resetSaveDir();
+              })
+          }
+        }
+      }
+      .width('100%')
+      .padding(12)
+      .borderRadius(12)
+      .backgroundColor($r('app.color.ds_card_bg'))
+
+      Column({ space: 10 }) {
         Text('外观')
           .fontSize(14)
           .fontColor($r('app.color.ds_text_primary'))
@@ -2808,7 +2822,7 @@ struct Index {
       .borderRadius(12)
       .backgroundColor($r('app.color.ds_card_bg'))
 
-      Text('原版的默认清晰度、仅音频、封面保存、弹幕版、字号、文件保存目录、其他站点登录信息、内核更新、网盘与 Telegram 等设置仍在继续移植。')
+      Text('原版的封面保存、弹幕版、字号、其他站点登录信息、内核更新、网盘与 Telegram 等设置仍在继续移植。')
         .fontSize(11)
         .fontColor($r('app.color.ds_text_muted'))
         .width('100%')
@@ -2858,7 +2872,7 @@ struct Index {
           .fontSize(13)
           .fontColor($r('app.color.ds_text_secondary'))
           .width('100%')
-        Text('已支持：链接解析、多清晰度选择、下载进度与取消、音视频无损合流、任务记录、历史记录、分区入口、设置、剪贴板解析。')
+        Text('已支持：链接解析、多清晰度选择、后台下载与通知、队列全部暂停/继续、暂停续传、音视频无损合流、默认清晰度/仅音频/默认音频质量、多链接批量解析、合集多选批量入队、自定义保存目录、已完成文件打开与分享、任务记录、历史记录、设置与剪贴板解析。')
           .fontSize(13)
           .fontColor($r('app.color.ds_text_secondary'))
           .width('100%')
@@ -3028,6 +3042,13 @@ struct Index {
             ForEach(this.collectionEntries, (entry: CollectionEntry, idx: number) => {
               ListItem() {
                 Row({ space: 8 }) {
+                  Text(this.isEntrySelected(idx) ? '☑' : '☐')
+                    .fontSize(20)
+                    .fontColor(this.isEntrySelected(idx) ? $r('app.color.ds_primary') : $r('app.color.ds_text_muted'))
+                    .padding(4)
+                    .onClick(() => {
+                      this.toggleEntry(idx);
+                    })
                   Column({ space: 3 }) {
                     Text((idx + 1) + '. ' + (entry.title ?? '未命名') +
                       ((idx === this.collectionCurrent) ? '（当前）' : ''))
@@ -3060,6 +3081,35 @@ struct Index {
           .layoutWeight(1)
           .width('100%')
           .scrollBar(BarState.Off)
+          Row({ space: 8 }) {
+            Button('全选')
+              .height(36)
+              .fontSize(12)
+              .backgroundColor($r('app.color.ds_chip_bg'))
+              .fontColor($r('app.color.ds_text_secondary'))
+              .onClick(() => {
+                this.selectAllEntries();
+              })
+            Button('取消全选')
+              .height(36)
+              .fontSize(12)
+              .backgroundColor($r('app.color.ds_chip_bg'))
+              .fontColor($r('app.color.ds_text_secondary'))
+              .onClick(() => {
+                this.clearSelectedEntries();
+              })
+            Button('加入队列（' + this.collectionSelected.length.toString() + '）')
+              .height(36)
+              .fontSize(12)
+              .layoutWeight(1)
+              .backgroundColor($r('app.color.ds_button'))
+              .fontColor($r('app.color.ds_on_primary'))
+              .enabled(this.collectionSelected.length > 0 && !this.parsing)
+              .onClick(() => {
+                this.enqueueSelectedEntries();
+              })
+          }
+          .width('100%')
           if (this.collectionNote.length > 0) {
             Text(this.collectionNote)
               .fontSize(12)

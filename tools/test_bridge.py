@@ -28,6 +28,9 @@ def fake_parse(url, **kw):
         key = "parse:two"
     elif url.endswith("/restart"):
         key = "parse:three"
+    elif "/seq/" in url:
+        seen["seq"] = seen.get("seq", 0) + 1
+        key = f"parse:seq-{seen['seq']}"
     return json.dumps({"key": key, "title": "Demo", "videos": [{"key": key}]})
 
 
@@ -165,8 +168,57 @@ def main():
         assert done["task_id"] == "t-restart" and seen["download"][0] == "parse:three"
         assert invoke(bridge, "status")["keys"] == 3
         checks += 1
-        assert invoke(bridge, "release_keys") == {"ok": True}
+        # A reparse worker pins the new key under its task id until the service unpins it.
+        assert bridge.STATE["pins"].get("t-restart") == "parse:three"
+        assert invoke(bridge, "pin_task_key", {"task_id": "t-restart", "key": "parse:three"}) == {"ok": True, "error": ""}
+        assert invoke(bridge, "unpin_task_key", {"task_id": "t-pause"}) == {"ok": True}
+        assert invoke(bridge, "unpin_task_key", {"task_id": "t-restart"}) == {"ok": True}
+        assert invoke(bridge, "unpin_task_key", {"task_id": "t-pause"}) == {"ok": True}
+        checks += 1
+        rel = invoke(bridge, "release_keys")
+        assert rel["ok"] is True and rel["pinned"] == 0 and rel["released"] >= 3, rel
         assert invoke(bridge, "status")["keys"] == 0 and len(released) >= 3
+        checks += 1
+        # A continuous parse stream bounds unpinned keys at MAX_KEYS and never leaks.
+        for i in range(70):
+            assert invoke(bridge, "parse", {"url": f"https://example.test/seq/{i}"}) == {"ok": True}
+            parsed = wait_event(bridge, "parsed")
+            assert parsed["data"]["key"] == f"parse:seq-{i + 1}"
+        st = invoke(bridge, "status")
+        assert st["keys"] == bridge.MAX_KEYS and st["pinned"] == 0, st
+        assert released.count("parse:seq-1") == 1 and released.count("parse:seq-7") == 0
+        assert len(released) == len(set(released)), "each key released at most once"
+        checks += 1
+        # A pinned (queued/paused) key survives more than MAX_KEYS new parses.
+        assert invoke(bridge, "pin_task_key", {"task_id": "tq", "key": "parse:seq-7"}) == {"ok": True, "error": ""}
+        missing = invoke(bridge, "pin_task_key", {"task_id": "tx", "key": "parse:missing"})
+        assert missing["ok"] is False, missing
+        for i in range(70, 76):
+            assert invoke(bridge, "parse", {"url": f"https://example.test/seq/{i}"}) == {"ok": True}
+            wait_event(bridge, "parsed")
+        st = invoke(bridge, "status")
+        assert "parse:seq-7" in bridge.STATE["keys"] and st["pinned"] == 1, st
+        assert released.count("parse:seq-7") == 0
+        del_rel = invoke(bridge, "release_keys")
+        assert del_rel["pinned"] == 1 and "parse:seq-7" in bridge.STATE["keys"]
+        checks += 1
+        # Unpinning a task makes its key evictable again; no double release.
+        assert invoke(bridge, "unpin_task_key", {"task_id": "tq"}) == {"ok": True}
+        after_unpin = invoke(bridge, "release_keys")
+        assert after_unpin["ok"] is True and after_unpin["pinned"] == 0
+        assert "parse:seq-7" in released and released.count("parse:seq-7") == 1
+        assert invoke(bridge, "status")["pinned"] == 0
+        checks += 1
+        # Worker reparse pin survives release_keys while the owning task is active.
+        assert invoke(bridge, "download", {
+            "key": "", "index": 0, "out_dir": str(pathlib.Path(tmp) / "restart2"),
+            "reparse_url": "https://example.test/restart", "want_subs": False, "task_id": "t-rep2"
+        }) == {"ok": True}
+        done = wait_event(bridge, "download_done")
+        assert done["task_id"] == "t-rep2" and bridge.STATE["pins"].get("t-rep2") == "parse:three"
+        assert invoke(bridge, "release_keys")["pinned"] == 1
+        assert bridge.STATE["keys"] == ["parse:three"]
+        assert invoke(bridge, "unpin_task_key", {"task_id": "t-rep2"}) == {"ok": True}
         checks += 1
     print(f"OK: bridge contract checks passed ({checks})")
 

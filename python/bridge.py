@@ -6,6 +6,7 @@ events that the ArkUI page collects with `poll`.
 import json
 import os
 import queue
+import re
 import threading
 import time
 import traceback
@@ -14,6 +15,7 @@ EVENTS = queue.Queue()
 STATE = {
     'ready': False, 'busy': False, 'cancel': False, 'ab': None,
     'files_dir': '', 'cache_dir': '', 'downloads': '', 'keys': [],
+    'pins': {},
     'cancel_mode': '', 'parse_busy': False, 'download_busy': False,
 }
 MAX_KEYS = 64
@@ -48,6 +50,70 @@ def _log(text):
             f.write(time.strftime('%Y-%m-%d %H:%M:%S ') + str(text) + '\n')
     except Exception:
         pass
+
+
+# 与上游 app/pan.py 的磁力链接提取规则保持一致（pan.py 依赖 Qt，无法直接导入）。
+# 普通 URL、BV 号、平衡括号与尾部标点处理全部复用上游 app/core/links.py。
+_MAGNET_RE = re.compile(r'magnet:\?[^\s"\'<>，。；！？、（）【】《》「」]+', re.I)
+_UPSTREAM_LINKS = None
+
+
+def _upstream_links():
+    global _UPSTREAM_LINKS
+    if _UPSTREAM_LINKS is not None:
+        return _UPSTREAM_LINKS
+    try:
+        from app.core.links import extract_urls, unwrap_links, no_link_reason
+    except Exception:
+        # 离线单元测试不启动完整 app 包，直接加载上游纯 Python 模块。
+        import importlib.util
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        path = os.path.join(root, 'app', 'core', 'links.py')
+        spec = importlib.util.spec_from_file_location('linkdown_upstream_links', path)
+        if spec is None or spec.loader is None:
+            raise RuntimeError('链接提取模块不可用')
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        extract_urls, unwrap_links, no_link_reason = mod.extract_urls, mod.unwrap_links, mod.no_link_reason
+    _UPSTREAM_LINKS = (extract_urls, unwrap_links, no_link_reason)
+    return _UPSTREAM_LINKS
+
+
+def extract_links_from_text(text):
+    """统一从普通文本/分享文案中提取可解析链接，保持原始顺序并精确去重。"""
+    raw = str(text or '')
+    if not raw.strip():
+        return {'ok': False, 'urls': [], 'error': '请先粘贴链接或分享文本'}
+    extract_urls, unwrap_links, no_link_reason = _upstream_links()
+    normalized = unwrap_links(raw)
+    magnets = [m.group(0).rstrip('.,;:!?)]}>') for m in _MAGNET_RE.finditer(normalized)]
+    without = _MAGNET_RE.sub(' ', normalized)
+    ordinary = list(extract_urls(without))
+    candidates = magnets + ordinary
+    limit = len(normalized) + 1
+
+    def position(u):
+        pos = normalized.find(u)
+        if pos >= 0:
+            return pos
+        # 上游会把裸 BV 号补成完整链接，按原始 BV 号的位置排序。
+        m = re.search(r'BV[0-9A-Za-z]{10}', u)
+        if m:
+            p = normalized.find(m.group(0))
+            if p >= 0:
+                return p
+        return limit
+
+    ordered = []
+    seen = set()
+    for u in sorted(candidates, key=position):
+        if u and u not in seen:
+            seen.add(u)
+            ordered.append(u)
+    if not ordered:
+        reason = no_link_reason(raw)
+        return {'ok': False, 'urls': [], 'error': reason or '没有识别到有效链接，请粘贴视频、网盘或分享链接'}
+    return {'ok': True, 'urls': ordered, 'error': ''}
 
 
 class _MediaCaps:
@@ -95,21 +161,53 @@ def _collect_keys(obj):
     return keys
 
 
+def _trim_unpinned_locked():
+    """Bound only unpinned parse keys. Keys pinned by queued/paused/active tasks
+    stay alive until their task releases them, so a long parse stream can never
+    evict a key a task still needs."""
+    ab = STATE['ab']
+    pinned = set(STATE['pins'].values())
+    unpinned = [k for k in STATE['keys'] if k not in pinned]
+    excess = len(unpinned) - MAX_KEYS
+    if excess <= 0:
+        return
+    for old in unpinned[:excess]:
+        try:
+            STATE['keys'].remove(old)
+        except ValueError:
+            pass
+        try:
+            ab.release_result(old)
+        except Exception:
+            pass
+
+
+def _pin_task_key_locked(task_id, key):
+    if not task_id or not key or key not in STATE['keys']:
+        return False
+    old = STATE['pins'].get(task_id)
+    if old == key:
+        return True
+    STATE['pins'][task_id] = key
+    if old and old != key:
+        _trim_unpinned_locked()
+    return True
+
+
+def _unpin_task_key_locked(task_id):
+    STATE['pins'].pop(task_id, None)
+    _trim_unpinned_locked()
+
+
 def _remember_keys(data):
     """Retain parsed results across parse calls so queued/repeated downloads
-    can still use their original keys. Oldest keys are released only after the
-    bounded cache grows too large (and never while a worker is running)."""
+    can still use their original keys. Unpinned keys are bounded to MAX_KEYS;
+    pinned keys are released only when the owning task unpins them."""
     with KEYS_LOCK:
-        ab = STATE['ab']
         for key in _collect_keys(data):
             if key not in STATE['keys']:
                 STATE['keys'].append(key)
-        while len(STATE['keys']) > MAX_KEYS:
-            old = STATE['keys'].pop(0)
-            try:
-                ab.release_result(old)
-            except Exception:
-                pass
+        _trim_unpinned_locked()
 
 
 def _do_init(payload):
@@ -137,6 +235,11 @@ def _parse_worker(payload):
     url = str(payload.get('url') or '')
     request_id = str(payload.get('request_id') or '')
     try:
+        extracted = extract_links_from_text(url)
+        if not extracted['ok']:
+            raise ValueError(extracted['error'])
+        url = extracted['urls'][0]
+        payload['url'] = url
         ab = STATE['ab']
         raw = ab.parse(url=url, probe=True, note=None, playlet='', private_pick='')
         data = json.loads(raw)
@@ -169,7 +272,10 @@ def _download_worker(payload):
         key = str(payload.get('key') or '')
         if payload.get('reparse_url'):
             emit(event='progress', task_id=task_id, done=0, total=0, speed=0, stage='重新解析原链接…')
-            reparsed = json.loads(ab.parse(url=str(payload['reparse_url']), probe=True,
+            extracted = extract_links_from_text(str(payload['reparse_url']))
+            if not extracted['ok']:
+                raise RuntimeError(extracted['error'])
+            reparsed = json.loads(ab.parse(url=extracted['urls'][0], probe=True,
                                             note=None, playlet='', private_pick=''))
             _remember_keys(reparsed)
             if reparsed.get('error'):
@@ -183,7 +289,12 @@ def _download_worker(payload):
             key = str(video['key'])
             payload['key'] = key
             payload['index'] = _pick_restart_index(video, payload)
+            with KEYS_LOCK:
+                _pin_task_key_locked(task_id, key)
             emit(event='progress', task_id=task_id, done=0, total=0, speed=0, stage='已核对原链接，准备续传…')
+        else:
+            with KEYS_LOCK:
+                _pin_task_key_locked(task_id, key)
         out_dir = payload.get('out_dir') or os.path.join(
             STATE['downloads'], time.strftime('%Y%m%d-%H%M%S') + '-%03d' % (int(time.time() * 1000) % 1000))
         os.makedirs(out_dir, exist_ok=True)
@@ -237,14 +348,18 @@ def invoke(method, args):
             return _reply({'ok': True, 'events': events})
         if method == 'init':
             return _reply(_do_init(payload))
+        if method == 'extract_links':
+            return _reply(extract_links_from_text(payload.get('text')))
         if method in ('parse', 'start_extract'):
             if not STATE['ready']:
                 return _reply({'ok': False, 'error': '内核尚未初始化'})
             if STATE['parse_busy']:
                 return _reply({'ok': False, 'error': '已有任务进行中（解析）'})
-            url = str(payload.get('url') or '').strip()
-            if not url:
-                return _reply({'ok': False, 'error': '链接为空'})
+            raw = str(payload.get('url') or '')
+            extracted = extract_links_from_text(raw)
+            if not extracted['ok']:
+                return _reply({'ok': False, 'error': extracted['error']})
+            url = extracted['urls'][0]
             STATE['busy'] = True
             STATE['parse_busy'] = True
             STATE['cancel'] = False
@@ -273,19 +388,36 @@ def invoke(method, args):
             return _reply({'ok': True, 'busy': bool(STATE['parse_busy'] or STATE['download_busy']),
                            'parse_busy': bool(STATE['parse_busy']),
                            'download_busy': bool(STATE['download_busy']),
-                           'keys': len(STATE['keys']), 'ready': bool(STATE['ready'])})
+                           'keys': len(STATE['keys']), 'pinned': len(STATE['pins']),
+                           'ready': bool(STATE['ready'])})
+        if method == 'pin_task_key':
+            task_id = str(payload.get('task_id') or '')
+            key = str(payload.get('key') or '')
+            with KEYS_LOCK:
+                ok = _pin_task_key_locked(task_id, key)
+            return _reply({'ok': ok, 'error': '' if ok else '解析结果已失效，请重新解析'})
+        if method == 'unpin_task_key':
+            with KEYS_LOCK:
+                _unpin_task_key_locked(str(payload.get('task_id') or ''))
+            return _reply({'ok': True})
         if method == 'release_keys':
             if STATE['download_busy']:
                 return _reply({'ok': False, 'error': '已有任务进行中'})
             with KEYS_LOCK:
                 ab = STATE['ab']
-                for key in STATE['keys']:
+                pinned = set(STATE['pins'].values())
+                keep = [k for k in STATE['keys'] if k in pinned]
+                released_count = 0
+                for key in list(STATE['keys']):
+                    if key in pinned:
+                        continue
                     try:
                         ab.release_result(key)
                     except Exception:
                         pass
-                STATE['keys'] = []
-            return _reply({'ok': True})
+                    released_count += 1
+                STATE['keys'] = keep
+            return _reply({'ok': True, 'released': released_count, 'pinned': len(keep)})
         ab = STATE['ab']
         if ab is not None and method == 'call' and payload.get('name'):
             fn = getattr(ab, str(payload['name']), None)

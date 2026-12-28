@@ -35,6 +35,7 @@ export interface DownloadTask extends TaskRec {
   progress: number;
   speedBps: number;
   savePath: string;
+  exportPath?: string;
   error: string;
   tempFiles: string[];
   createdAt: number;
@@ -63,6 +64,7 @@ export interface DownloadTaskPatch {
   progress?: number;
   speedBps?: number;
   savePath?: string;
+  exportPath?: string;
   error?: string;
   tempFiles?: string[];
   completedAt?: number;

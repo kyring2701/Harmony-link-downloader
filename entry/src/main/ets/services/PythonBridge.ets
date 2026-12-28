@@ -1,5 +1,5 @@
 import linkdown from 'liblinkdown.so';
-import { Ack, CallReply, PollReply } from '../models/AppModels';
+import { Ack, CallReply, ExtractResult, PollReply } from '../models/AppModels';
 
 /**
  * Thin typed facade over the NAPI `linkdown` module.
@@ -24,6 +24,16 @@ export class PythonBridge {
   parse(url: string, requestId: string = ''): Ack {
     const raw = linkdown.invoke('parse', JSON.stringify({ url: url, request_id: requestId }));
     return JSON.parse(raw) as Ack;
+  }
+
+  /** 统一入口：从分享文案/多行文本提取真实 URL（复用上游 app/core/links.py）。 */
+  extractLinks(text: string): ExtractResult {
+    try {
+      const raw = linkdown.invoke('extract_links', JSON.stringify({ text: text }));
+      return JSON.parse(raw) as ExtractResult;
+    } catch (e) {
+      return { ok: false, urls: [], error: '链接识别失败，请重试' };
+    }
   }
 
   download(key: string, index: number, wantSubs: boolean, outDir: string = '', taskId: string = '',
@@ -66,6 +76,17 @@ export class PythonBridge {
 
   releaseKeys(): Ack {
     const raw = linkdown.invoke('release_keys', '');
+    return JSON.parse(raw) as Ack;
+  }
+
+  /** 任务持有解析 key：排队/暂停期间不被后续解析淘汰。 */
+  pinKey(taskId: string, key: string): Ack {
+    const raw = linkdown.invoke('pin_task_key', JSON.stringify({ task_id: taskId, key: key }));
+    return JSON.parse(raw) as Ack;
+  }
+
+  unpinKey(taskId: string): Ack {
+    const raw = linkdown.invoke('unpin_task_key', JSON.stringify({ task_id: taskId }));
     return JSON.parse(raw) as Ack;
   }
 

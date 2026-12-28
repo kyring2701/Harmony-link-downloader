@@ -13,6 +13,12 @@ export interface OptionItem {
   save?: string;
 }
 
+export interface ExtractResult {
+  ok?: boolean;
+  urls?: string[];
+  error?: string;
+}
+
 export interface VideoInfo {
   key?: string;
   title?: string;
@@ -214,4 +220,8 @@ export interface SettingsRec {
   showHdr?: boolean;
   wantSubs?: boolean;
   themeMode?: string;
+  saveDir?: string;
+  defaultRes?: number;
+  audioOnly?: boolean;
+  audioQuality?: string;
 }

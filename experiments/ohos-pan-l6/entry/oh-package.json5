@@ -1,0 +1,11 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "Minimal L6 probe: original pan-engine via NAPI in a HAP.",
+  "main": "",
+  "author": "",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "libpanl6napi.so": "file:./src/main/cpp/types/libpanl6napi"
+  }
+}

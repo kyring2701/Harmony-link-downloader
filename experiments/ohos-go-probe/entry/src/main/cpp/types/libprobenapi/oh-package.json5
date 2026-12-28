@@ -1,0 +1,6 @@
+{
+  "name": "libprobenapi.so",
+  "version": "1.0.0",
+  "description": "NAPI host that loads and exercises libgoohosprobe.so in the HAP process.",
+  "types": "./index.d.ts"
+}

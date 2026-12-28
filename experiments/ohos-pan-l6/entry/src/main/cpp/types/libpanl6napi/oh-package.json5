@@ -1,0 +1,6 @@
+{
+  "name": "libpanl6napi.so",
+  "version": "1.0.0",
+  "description": "NAPI host for the original pan-engine Go core in the HAP process.",
+  "types": "./index.d.ts"
+}

@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Isolated OpenHarmony Go NAPI feasibility probe"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Runs Go probe in this HAP process"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Go OHOS Probe"
+    }
+  ]
+}

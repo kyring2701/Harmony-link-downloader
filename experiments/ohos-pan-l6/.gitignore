@@ -1,0 +1,8 @@
+/entry/libs/
+/entry/build/
+/entry/oh_modules/
+/.hvigor/
+/oh_modules/
+/entry/.cxx/
+/local.properties
+*.hap

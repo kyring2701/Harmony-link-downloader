@@ -12,6 +12,7 @@ import {
   PanSaveSettingsParams
 } from '../models/PanModels';
 import { PanBridge } from './PanBridge';
+import { AssetKeyAccess, resolveMasterKey } from './AssetKeyPolicy';
 
 const PAN_KEY_ALIAS = 'com.videodl.app.pan.master.v1';
 
@@ -358,73 +359,21 @@ export class PanService {
   private async loadOrCreateKey(filesDir: string): Promise<string> {
     const dataDir = filesDir + '/pan-engine';
     const sandboxPath = dataDir + '/account.key';
-    const hasSandbox = this.fileExists(sandboxPath);
-    const hasAccounts = this.fileExists(dataDir + '/accounts.dat');
-    let rows: Uint8Array | null = null;
-    let queryFailed = false;
-    try {
-      rows = await this.queryMasterKey();
-    } catch (e) {
-      queryFailed = true;
-    }
-    if (!queryFailed) {
-      if (rows !== null) {
-        if (rows.length === 32) {
-          return bytesToHex(rows);
-        }
-        throw new Error('已保存的账号主密钥格式异常，已停止初始化以保护账号数据');
-      }
-      // 系统密钥库中确实不存在：优先接管旧沙箱密钥（迁移兼容）
-      if (hasSandbox) {
-        const legacy = this.readSandboxKey(sandboxPath);
-        if (legacy.length !== 64) {
-          throw new Error('本地账号密钥文件异常，已停止初始化以保护账号数据');
-        }
-        const legacyBytes = new Uint8Array(32);
-        for (let i = 0; i < 32; i++) {
-          legacyBytes[i] = parseInt(legacy.substring(i * 2, i * 2 + 2), 16);
-        }
-        try {
-          await this.storeMasterKey(legacyBytes);
-        } catch (e) {
-          // 迁移失败仍可继续用同一把旧密钥，不改变密钥来源
-        }
-        return legacy;
-      }
-      if (hasAccounts) {
-        throw new Error('找不到已保存的账号主密钥，已停止初始化以保护已有账号数据');
-      }
+    const access = new AssetKeyAccess();
+    access.hasSandboxKey = () => this.fileExists(sandboxPath);
+    access.hasAccounts = () => this.fileExists(dataDir + '/accounts.dat');
+    access.queryMasterKey = () => this.queryMasterKey();
+    access.storeMasterKey = (key: Uint8Array) => this.storeMasterKey(key);
+    access.readSandboxKey = () => this.readSandboxKey(sandboxPath);
+    access.generateKey = () => {
       const random = cryptoFramework.createRandom();
       const generated = random.generateRandomSync(32);
-      const keyBytes = new Uint8Array(generated.data);
-      try {
-        await this.storeMasterKey(keyBytes);
-        return bytesToHex(keyBytes);
-      } catch (e) {
-        const err = e as BusinessError;
-        if (err.code === 24000003) {
-          // 并发下已被创建：以已存储的密钥为准
-          const again = await this.queryMasterKey();
-          if (again !== null && again.length === 32) {
-            return bytesToHex(again);
-          }
-          throw new Error('账号主密钥写入冲突且无法读取，请重试');
-        }
-        if (hasAccounts) {
-          throw new Error('系统密钥库不可用，已停止初始化以保护已有账号数据');
-        }
-        return '';
-      }
-    }
-    // 查询失败：区分暂时不可访问与确实不存在（这里无法确认不存在，绝不新建）
-    if (hasSandbox) {
-      return '';
-    }
-    if (hasAccounts) {
-      throw new Error('暂时无法访问系统账号主密钥，已停止初始化以保护已有账号数据，请稍后重试');
-    }
-    // 首次初始化且无任何账号数据：允许原版沙箱密钥兜底（后续会迁移到 AssetStore）
-    return '';
+      return new Uint8Array(generated.data);
+    };
+    access.isAlreadyExistsError = (e: Error) => {
+      return (e as BusinessError).code === 24000003;
+    };
+    return await resolveMasterKey(access);
   }
 
   /** 拉取原版事件并处理超时/回复。由 Index 定时器与等待循环调用。 */

@@ -1,5 +1,5 @@
 import linkdown from 'liblinkdown.so';
-import { Ack, CallReply, ExtractResult, PollReply } from '../models/AppModels';
+import { Ack, CallReply, ExtractResult, PollReply, RpcAck, RpcReply } from '../models/AppModels';
 
 /**
  * Thin typed facade over the NAPI `linkdown` module.
@@ -37,10 +37,11 @@ export class PythonBridge {
   }
 
   download(key: string, index: number, wantSubs: boolean, outDir: string = '', taskId: string = '',
-    tag: string = ''): Ack {
+    tag: string = '', choice: string = ''): Ack {
     const raw = linkdown.invoke('download', JSON.stringify({
       key: key,
       index: index,
+      choice: choice,
       want_subs: wantSubs,
       out_dir: outDir,
       task_id: taskId,
@@ -51,11 +52,12 @@ export class PythonBridge {
 
   /** 应用重启后重试：重新解析原链接，再把所选档位下载到原目录（保留临时文件）。 */
   restartDownload(sourceUrl: string, index: number, tag: string, wantSubs: boolean, outDir: string,
-    taskId: string): Ack {
+    taskId: string, choice: string = ''): Ack {
     const raw = linkdown.invoke('download', JSON.stringify({
       key: '',
       index: index,
       tag: tag,
+      choice: choice,
       want_subs: wantSubs,
       out_dir: outDir,
       task_id: taskId,
@@ -109,6 +111,18 @@ export class PythonBridge {
       return '';
     }
     return String(reply.result);
+  }
+
+  /** 把网络型桥接调用提交到 Python 后台线程，立即返回任务 id。 */
+  rpcSubmit(name: string, argsJson: string): RpcAck {
+    const raw = linkdown.invoke('rpc_submit', '{"name":' + JSON.stringify(name) + ',"args":' + argsJson + '}');
+    return JSON.parse(raw) as RpcAck;
+  }
+
+  /** 非阻塞收取后台调用结果；pending 时继续轮询。 */
+  rpcTake(id: string): RpcReply {
+    const raw = linkdown.invoke('rpc_take', JSON.stringify({ id: id }));
+    return JSON.parse(raw) as RpcReply;
   }
 
   remux(videoPath: string, audioPath: string, outPath: string): string {

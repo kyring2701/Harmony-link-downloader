@@ -12,6 +12,11 @@ import time
 import traceback
 
 EVENTS = queue.Queue()
+RPC_JOBS = queue.Queue()
+RPC_RESULTS = {}
+RPC_LOCK = threading.Lock()
+RPC_SEQ = 0
+RPC_WORKER_STARTED = False
 STATE = {
     'ready': False, 'busy': False, 'cancel': False, 'ab': None,
     'files_dir': '', 'cache_dir': '', 'downloads': '', 'keys': [],
@@ -50,6 +55,65 @@ def _log(text):
             f.write(time.strftime('%Y-%m-%d %H:%M:%S ') + str(text) + '\n')
     except Exception:
         pass
+
+
+def _rpc_worker():
+    """Run bridge network calls off the ArkUI/NAPI thread, in submit order.
+
+    A single daemon worker keeps Bilibili QR start/poll/logout ordered.  Each
+    upstream request has its own timeout, so a dead network fails the job
+    instead of holding the UI thread.  Results are bounded by id and collected
+    explicitly with rpc_take.
+    """
+    while True:
+        job = RPC_JOBS.get()
+        job_id = job['id']
+        try:
+            ab = STATE['ab']
+            if ab is None:
+                raise RuntimeError('内核尚未初始化')
+            fn = getattr(ab, job['name'], None)
+            if not callable(fn):
+                raise RuntimeError('未知接口: ' + str(job['name']))
+            values = job.get('args')
+            result = fn(**values) if isinstance(values, dict) else fn(*values)
+            result = json.loads(json.dumps(result, ensure_ascii=False))
+            entry = {'ok': True, 'state': 'done', 'result': result, 'error': ''}
+        except Exception as e:
+            _log('rpc ' + str(job.get('name')) + ' error: ' + traceback.format_exc())
+            entry = {'ok': False, 'state': 'error', 'result': None, 'error': _error(e)}
+        with RPC_LOCK:
+            RPC_RESULTS[job_id] = entry
+            while len(RPC_RESULTS) > 64:
+                RPC_RESULTS.pop(next(iter(RPC_RESULTS)))
+
+
+def _rpc_submit(payload):
+    global RPC_SEQ, RPC_WORKER_STARTED
+    name = str(payload.get('name') or '')
+    ab = STATE['ab']
+    fn = getattr(ab, name, None) if ab is not None else None
+    if not callable(fn):
+        return {'ok': False, 'id': '', 'error': '未知接口' if ab is not None else '内核尚未初始化'}
+    with RPC_LOCK:
+        RPC_SEQ += 1
+        job_id = 'rpc-' + str(RPC_SEQ)
+        RPC_RESULTS[job_id] = {'ok': True, 'state': 'pending', 'result': None, 'error': ''}
+        if not RPC_WORKER_STARTED:
+            RPC_WORKER_STARTED = True
+            threading.Thread(target=_rpc_worker, daemon=True).start()
+    RPC_JOBS.put({'id': job_id, 'name': name, 'args': payload.get('args')})
+    return {'ok': True, 'id': job_id, 'error': ''}
+
+
+def _rpc_take(payload):
+    job_id = str(payload.get('id') or '')
+    with RPC_LOCK:
+        entry = RPC_RESULTS.get(job_id)
+    if entry is None:
+        return {'ok': False, 'id': job_id, 'state': 'missing', 'result': None, 'error': '请求已过期'}
+    return {'ok': entry['ok'], 'id': job_id, 'state': entry['state'],
+            'result': entry['result'], 'error': entry['error']}
 
 
 # 与上游 app/pan.py 的磁力链接提取规则保持一致（pan.py 依赖 Qt，无法直接导入）。
@@ -257,6 +321,11 @@ def _parse_worker(payload):
 def _pick_restart_index(video, payload):
     idx = int(payload.get('index') or 0)
     options = video.get('options') or []
+    choice = str(payload.get('choice') or '')
+    if choice and isinstance(options, list):
+        for i, opt in enumerate(options):
+            if isinstance(opt, dict) and str(opt.get('choice') or '') == choice:
+                return i
     tag = str(payload.get('tag') or '')
     if tag and isinstance(options, list):
         for i, opt in enumerate(options):
@@ -288,7 +357,11 @@ def _download_worker(payload):
                 raise RuntimeError('重新解析未返回可下载视频')
             key = str(video['key'])
             payload['key'] = key
-            payload['index'] = _pick_restart_index(video, payload)
+            picked = _pick_restart_index(video, payload)
+            payload['index'] = picked
+            options = video.get('options') or []
+            picked_option = options[picked] if isinstance(options, list) and 0 <= picked < len(options) else {}
+            payload['choice'] = str(picked_option.get('choice') or '') if isinstance(picked_option, dict) else ''
             with KEYS_LOCK:
                 _pin_task_key_locked(task_id, key)
             emit(event='progress', task_id=task_id, done=0, total=0, speed=0, stage='已核对原链接，准备续传…')
@@ -308,8 +381,8 @@ def _download_worker(payload):
         data = json.loads(raw)
         data['task_dir'] = out_dir
         data['key'] = key
-        if isinstance(choice_arg, int):
-            data['index'] = choice_arg
+        data['index'] = int(payload.get('index') or 0) if isinstance(payload.get('index'), int) else (choice_arg if isinstance(choice_arg, int) else 0)
+        data['choice'] = str(payload.get('choice') or '') if isinstance(payload.get('choice'), str) else ''
         _log('download finished task=' + task_id + ' fields=' + ','.join(sorted(data.keys())) +
              ' cancelled=' + str(bool(data.get('cancelled'))))
         if data.get('cancelled') and STATE['cancel_mode'] == 'pause':
@@ -348,6 +421,10 @@ def invoke(method, args):
             return _reply({'ok': True, 'events': events})
         if method == 'init':
             return _reply(_do_init(payload))
+        if method == 'rpc_submit':
+            return _reply(_rpc_submit(payload))
+        if method == 'rpc_take':
+            return _reply(_rpc_take(payload))
         if method == 'extract_links':
             return _reply(extract_links_from_text(payload.get('text')))
         if method in ('parse', 'start_extract'):

@@ -18,6 +18,8 @@ gate = threading.Event()
 seen = {}
 pending = []
 released = []
+rpc_gate = threading.Event()
+rpc_order = []
 
 
 def fake_parse(url, **kw):
@@ -28,10 +30,18 @@ def fake_parse(url, **kw):
         key = "parse:two"
     elif url.endswith("/restart"):
         key = "parse:three"
+    elif url.endswith("/choice"):
+        key = "parse:choice"
     elif "/seq/" in url:
         seen["seq"] = seen.get("seq", 0) + 1
         key = f"parse:seq-{seen['seq']}"
-    return json.dumps({"key": key, "title": "Demo", "videos": [{"key": key}]})
+    data = {"key": key, "title": "Demo", "videos": [{"key": key}]}
+    if url.endswith("/choice"):
+        data["options"] = [
+            {"tag": "same", "choice": "choice-video", "kind": "video"},
+            {"tag": "same", "choice": "choice-audio", "kind": "audio"},
+        ]
+    return json.dumps(data)
 
 
 class Callback:
@@ -56,6 +66,21 @@ def fake_download(key, index, out_dir, cb, want_subs, pick):
     return json.dumps({"title": "Demo", "files": ["/tmp/demo.mp4"]})
 
 
+def fake_rpc_echo(value):
+    rpc_order.append(value)
+    return {"value": value, "thread": threading.get_ident()}
+
+
+def fake_rpc_slow(value):
+    rpc_gate.wait(3)
+    rpc_order.append(value)
+    return {"value": value}
+
+
+def fake_rpc_fail():
+    raise RuntimeError("rpc boom")
+
+
 def make_fake_ab():
     ab = types.ModuleType("android_bridge")
     ab.parse = fake_parse
@@ -67,6 +92,9 @@ def make_fake_ab():
     ab.set_codec_pref = lambda v: None
     ab.set_show_hdr = lambda v: None
     ab.history_query = lambda **kw: "[]"
+    ab.rpc_echo = fake_rpc_echo
+    ab.rpc_slow = fake_rpc_slow
+    ab.rpc_fail = fake_rpc_fail
     return ab
 
 
@@ -95,6 +123,16 @@ def wait_event(bridge, name, timeout=3.0):
         pending.extend(reply["events"])
         time.sleep(0.02)
     raise AssertionError("timeout waiting for " + name)
+
+
+def wait_rpc(bridge, job_id, timeout=3.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        reply = invoke(bridge, "rpc_take", {"id": job_id})
+        if reply.get("state") != "pending":
+            return reply
+        time.sleep(0.01)
+    raise AssertionError("timeout waiting for rpc " + job_id)
 
 
 def main():
@@ -138,11 +176,47 @@ def main():
         checks += 1
         assert invoke(bridge, "call", {"name": "missing_method", "args": {}})["ok"] is False
         checks += 1
+        # Network RPC runs in a Python worker and never blocks invoke/rpc_take.
+        rpc_gate.clear()
+        rpc_order.clear()
+        main_thread = threading.get_ident()
+        started = time.monotonic()
+        slow = invoke(bridge, "rpc_submit", {"name": "rpc_slow", "args": {"value": 1}})
+        elapsed = time.monotonic() - started
+        assert slow["ok"] and slow["id"] and elapsed < 0.5, (slow, elapsed)
+        assert invoke(bridge, "rpc_take", {"id": slow["id"]})["state"] == "pending"
+        second = invoke(bridge, "rpc_submit", {"name": "rpc_echo", "args": {"value": 2}})
+        assert second["ok"] and second["id"] != slow["id"]
+        assert invoke(bridge, "rpc_take", {"id": second["id"]})["state"] == "pending"
+        rpc_gate.set()
+        r1 = wait_rpc(bridge, slow["id"])
+        r2 = wait_rpc(bridge, second["id"])
+        assert r1["ok"] and r1["state"] == "done" and r1["result"]["value"] == 1, r1
+        assert r2["ok"] and r2["result"]["value"] == 2, r2
+        assert r2["result"]["thread"] != main_thread
+        assert rpc_order == [1, 2], rpc_order
+        failed = invoke(bridge, "rpc_submit", {"name": "rpc_fail", "args": {}})
+        rf = wait_rpc(bridge, failed["id"])
+        assert rf["ok"] is False and rf["state"] == "error" and "rpc boom" in rf["error"], rf
+        assert invoke(bridge, "rpc_take", {"id": "rpc-does-not-exist"})["state"] == "missing"
+        assert invoke(bridge, "rpc_submit", {"name": "missing_method", "args": {}})["ok"] is False
+        checks += 1
+        # A reparse keeps the saved choice even when several formats share a tag.
+        assert invoke(bridge, "download", {
+            "key": "", "index": 0, "out_dir": str(pathlib.Path(tmp) / "choice"),
+            "reparse_url": "https://example.test/choice", "choice": "choice-audio",
+            "tag": "same", "want_subs": False, "task_id": "t-choice"
+        }) == {"ok": True}
+        done = wait_event(bridge, "download_done")
+        assert done["task_id"] == "t-choice" and seen["download"][0] == "parse:choice", done
+        assert seen["download"][1] == "choice-audio", seen["download"]
+        assert invoke(bridge, "unpin_task_key", {"task_id": "t-choice"}) == {"ok": True}
+        checks += 1
         # Two parses keep both keys available for queued downloads.
         assert invoke(bridge, "parse", {"url": "https://example.test/v2"}) == {"ok": True}
         parsed = wait_event(bridge, "parsed")
         assert parsed["data"]["key"] == "parse:two" and parsed["url"] == "https://example.test/v2"
-        assert invoke(bridge, "status")["keys"] == 2
+        assert invoke(bridge, "status")["keys"] == 3
         checks += 1
         # Pause keeps the task id and emits a dedicated paused event.
         seen["waiting"] = threading.Event()
@@ -166,7 +240,7 @@ def main():
         }) == {"ok": True}
         done = wait_event(bridge, "download_done")
         assert done["task_id"] == "t-restart" and seen["download"][0] == "parse:three"
-        assert invoke(bridge, "status")["keys"] == 3
+        assert invoke(bridge, "status")["keys"] == 4
         checks += 1
         # A reparse worker pins the new key under its task id until the service unpins it.
         assert bridge.STATE["pins"].get("t-restart") == "parse:three"
@@ -176,8 +250,8 @@ def main():
         assert invoke(bridge, "unpin_task_key", {"task_id": "t-pause"}) == {"ok": True}
         checks += 1
         rel = invoke(bridge, "release_keys")
-        assert rel["ok"] is True and rel["pinned"] == 0 and rel["released"] >= 3, rel
-        assert invoke(bridge, "status")["keys"] == 0 and len(released) >= 3
+        assert rel["ok"] is True and rel["pinned"] == 0 and rel["released"] >= 4, rel
+        assert invoke(bridge, "status")["keys"] == 0 and len(released) >= 4
         checks += 1
         # A continuous parse stream bounds unpinned keys at MAX_KEYS and never leaks.
         for i in range(70):

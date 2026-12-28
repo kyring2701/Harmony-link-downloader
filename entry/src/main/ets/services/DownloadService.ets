@@ -12,6 +12,7 @@ import {
 } from '../models/DownloadTask';
 import { DownloadStore } from '../stores/DownloadStore';
 import { PythonBridge } from './PythonBridge';
+import { ExportService } from './ExportService';
 
 export interface DownloadResult {
   taskId: string;
@@ -110,6 +111,16 @@ export class DownloadService {
         } else {
           this.store.update(t.id, { resumable: false });
         }
+      } else if (t.state === DownloadTaskState.Exporting) {
+        this.store.update(t.id, {
+          state: DownloadTaskState.Completed,
+          status: '下载已完成（上次导出中断，可在任务页重新另存）',
+          error: '上次导出被中断，原下载文件仍保留',
+          speedBps: 0,
+          paused: false,
+          resumable: false,
+          completedAt: t.completedAt > 0 ? t.completedAt : Date.now()
+        });
       }
     }
     // store 按新到旧排列，队列应从旧到新执行
@@ -156,7 +167,6 @@ export class DownloadService {
       this.handlePaused(ev.data ?? {}, ev.task_id ?? '');
     } else if (ev.event === 'download_done') {
       this.handleDownload(ev.data ?? {}, ev.task_id ?? '');
-      this.onHistoryChanged();
     } else if (ev.event === 'error') {
       this.handleError(ev);
     }
@@ -295,6 +305,7 @@ export class DownloadService {
         resumable: task !== null && task.sourceUrl.length > 0,
         parseKey: data.key ?? (task ? task.parseKey : ''),
         optionIndex: typeof data.index === 'number' ? data.index : (task ? task.optionIndex : 0),
+        choice: (typeof data.choice === 'string' && data.choice.length > 0) ? data.choice : (task ? task.choice : ''),
         tempFiles: dir.length > 0 ? [dir] : (task ? task.tempFiles : [])
       });
       if (task) {
@@ -311,7 +322,7 @@ export class DownloadService {
     this.syncContinuous();
   }
 
-  private handleDownload(data: PortData, taskId: string): void {
+  private async handleDownload(data: PortData, taskId: string): Promise<void> {
     const id = taskId.length > 0 ? taskId : this.activeTaskId;
     const task = id.length > 0 ? this.store.get(id) : null;
     if (data.error) {
@@ -348,6 +359,7 @@ export class DownloadService {
     }
     const key = data.key ?? (task ? task.parseKey : '');
     const optIndex = typeof data.index === 'number' ? data.index : (task ? task.optionIndex : 0);
+    const choice = (typeof data.choice === 'string' && data.choice.length > 0) ? data.choice : (task ? task.choice : '');
     const title = data.title ?? (task ? task.title : (this.activeTitle.length > 0 ? this.activeTitle : '未命名'));
     const rawSubs = data.subs as Object[] | undefined;
     const parsedSubs: SubFile[] = [];
@@ -399,13 +411,26 @@ export class DownloadService {
     let exportPath = '';
     let exportNote = '';
     if (taskState !== DownloadTaskState.Failed && this.saveDir.length > 0 && files.length > 0) {
-      const exported = this.exportFiles(files, parsedSubs, title);
+      if (id.length > 0) {
+        this.store.update(id, {
+          state: DownloadTaskState.Exporting,
+          status: '正在保存到所选目录…',
+          path: files.join('\n'),
+          savePath: savePath,
+          filename: filename,
+          completedAt: Date.now()
+        });
+        this.onTasksChanged();
+      }
+      const exported = await ExportService.exportFiles(files, parsedSubs, title, this.saveDir);
       if (exported.error.length > 0) {
         exportNote = '；自定义目录保存失败: ' + exported.error;
         taskStatus = taskStatus + '（导出失败）';
+        this.exportError = '导出失败，原下载文件仍保留：' + exported.error;
       } else {
         exportPath = exported.paths;
         taskStatus = taskStatus + '，已保存到所选目录';
+        this.exportError = '';
       }
     }
     if (id.length > 0) {
@@ -426,6 +451,7 @@ export class DownloadService {
         parseKey: key,
         optionIndex: optIndex,
         optionTag: data.tag ?? (task ? task.optionTag : ''),
+        choice: choice,
         outDir: data.task_dir ?? (task ? task.outDir : ''),
         tempFiles: []
       });
@@ -441,7 +467,8 @@ export class DownloadService {
     }
     if (id === this.activeTaskId) {
       this.clearActive();
-      this.onStatus(taskState === DownloadTaskState.Failed ? '下载完成，但合流失败: ' + mergeError : '下载完成');
+      this.onStatus(taskState === DownloadTaskState.Failed ? '下载完成，但合流失败: ' + mergeError :
+        (exportNote.length > 0 ? '下载完成，但导出失败；可在任务页重试另存' : '下载完成'));
     }
     this.progress = 100;
     this.persistTasks();
@@ -463,6 +490,7 @@ export class DownloadService {
       } catch (e) {
       }
     }
+    this.onHistoryChanged();
     this.onResult({
       taskId: id,
       title: title,
@@ -506,11 +534,15 @@ export class DownloadService {
     const now = Date.now();
     const id = 'py-' + now.toString(36) + '-' + Math.floor(Math.random() * 46656).toString(36);
     const opts = info.options ?? [];
+    if (optIndex < 0 || (opts.length > 0 && optIndex >= opts.length) || (opts.length === 0 && optIndex !== 0)) {
+      this.onStatus('所选清晰度/格式在该视频中不可用，请重新解析并选择');
+      return '';
+    }
     let optionTag = '';
     let contentType = 'video';
     let choice = '';
     if (opts.length > 0) {
-      const chosen = opts[Math.min(optIndex, opts.length - 1)];
+      const chosen = opts[optIndex];
       optionTag = chosen.tag ?? '';
       choice = chosen.choice ?? '';
       if (chosen.kind === 'audio') {
@@ -577,7 +609,8 @@ export class DownloadService {
       this.onStatus('下载启动失败: 缺少解析结果');
       return false;
     }
-    const ack = this.bridge.download(task.parseKey, task.optionIndex, this.wantSubs, task.outDir, task.id, task.optionTag);
+    const ack = this.bridge.download(task.parseKey, task.optionIndex, this.wantSubs, task.outDir, task.id,
+      task.optionTag, task.choice);
     if (!ack.ok) {
       this.failTask(task.id, '启动失败: ' + (ack.error ?? '未知错误'), ack.error ?? '未知错误', task.sourceUrl.length > 0);
       this.onStatus('下载启动失败: ' + (ack.error ?? '未知错误'));
@@ -599,7 +632,7 @@ export class DownloadService {
       return false;
     }
     const ack = this.bridge.restartDownload(task.sourceUrl, task.optionIndex, task.optionTag,
-      this.wantSubs, task.outDir, task.id);
+      this.wantSubs, task.outDir, task.id, task.choice);
     if (!ack.ok) {
       this.failTask(task.id, '启动失败: ' + (ack.error ?? '未知错误'), ack.error ?? '未知错误', true);
       this.onStatus('续传启动失败: ' + (ack.error ?? '未知错误'));
@@ -775,6 +808,7 @@ export class DownloadService {
     this.store.removeAt(index);
     this.persistTasks();
     this.onTasksChanged();
+    this.onStatus('已删除任务记录（沙盒下载文件与已导出副本仍保留）');
   }
 
   /** 清理终态记录；活动、排队、暂停及可恢复任务保留。 */
@@ -788,6 +822,7 @@ export class DownloadService {
     }
     this.persistTasks();
     this.onTasksChanged();
+    this.onStatus('已清理终态任务记录（沙盒下载文件与已导出副本仍保留）');
   }
 
   /** 全部暂停：当前任务发送暂停，队列暂不自动开始下一项。 */
@@ -863,111 +898,6 @@ export class DownloadService {
     } catch (e) {
       const err = e as BusinessError;
       this.notificationError = '通知发布异常: ' + (err.message ?? String(e));
-    }
-  }
-
-  /** 将完成文件与字幕复制到用户通过系统目录选择器授权的保存目录。 */
-  private exportFiles(files: string[], subs: SubFile[], title: string): ExportedPaths {
-    const result: ExportedPaths = { paths: '', error: '' };
-    const baseDir = this.saveDir.endsWith('/') ? this.saveDir.substring(0, this.saveDir.length - 1) : this.saveDir;
-    const exported: string[] = [];
-    for (let i = 0; i < files.length; i++) {
-      const src = files[i];
-      const slash = src.lastIndexOf('/');
-      let name = slash >= 0 ? src.substring(slash + 1) : src;
-      if (i === 0 && title.length > 0 && files.length === 1) {
-        const dot = name.lastIndexOf('.');
-        const ext = dot >= 0 ? name.substring(dot) : '';
-        let safe = title.replace(/[\\/:*?"<>|]/g, '_').trim();
-        if (safe.length > 60) {
-          safe = safe.substring(0, 60);
-        }
-        if (safe.length > 0) {
-          name = safe + ext;
-        }
-      }
-      const dst = baseDir + '/' + encodeURIComponent(this.uniqueExportName(baseDir, name));
-      try {
-        this.copyFileSync(src, dst);
-        exported.push(dst);
-      } catch (e) {
-        const err = e as BusinessError;
-        result.error = (err.message ?? String(e)) + '（' + name + '）';
-        result.paths = exported.join('\n');
-        return result;
-      }
-    }
-    for (let i = 0; i < subs.length; i++) {
-      const sub = subs[i];
-      if (!sub.path) {
-        continue;
-      }
-      const slash = sub.path.lastIndexOf('/');
-      const name = slash >= 0 ? sub.path.substring(slash + 1) : sub.path;
-      const dst = baseDir + '/' + encodeURIComponent(this.uniqueExportName(baseDir, name));
-      try {
-        this.copyFileSync(sub.path, dst);
-        exported.push(dst);
-      } catch (e) {
-        // 字幕导出失败不阻断主文件已完成状态，仅记录
-        const err = e as BusinessError;
-        result.error = '字幕 ' + name + ': ' + (err.message ?? String(e));
-      }
-    }
-    result.paths = exported.join('\n');
-    return result;
-  }
-
-  /** 目标目录已有同名文件时自动追加 (1)/(2)…，避免导出覆盖用户文件。 */
-  private uniqueExportName(baseDir: string, name: string): string {
-    if (!this.pathExists(baseDir + '/' + encodeURIComponent(name))) {
-      return name;
-    }
-    const dot = name.lastIndexOf('.');
-    const stem = dot > 0 ? name.substring(0, dot) : name;
-    const ext = dot > 0 ? name.substring(dot) : '';
-    for (let i = 1; i < 1000; i++) {
-      const candidate = stem + ' (' + i.toString() + ')' + ext;
-      if (!this.pathExists(baseDir + '/' + encodeURIComponent(candidate))) {
-        return candidate;
-      }
-    }
-    return stem + ' (' + Date.now().toString() + ')' + ext;
-  }
-
-  private pathExists(path: string): boolean {
-    try {
-      fs.accessSync(path);
-      return true;
-    } catch (e) {
-      return false;
-    }
-  }
-
-  private copyFileSync(srcPath: string, dstUri: string): void {
-    // dstUri 由 uniqueExportName 选择的全新名称构造，不存在同名用户文件；TRUNC 仅用于确保新文件为空。
-    const src = fs.openSync(srcPath, fs.OpenMode.READ_ONLY);
-    let dstFile: fs.File | null = null;
-    try {
-      dstFile = fs.openSync(dstUri, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
-      const buf = new ArrayBuffer(1048576);
-      while (true) {
-        const n = fs.readSync(src.fd, buf);
-        if (n <= 0) {
-          break;
-        }
-        if (n === buf.byteLength) {
-          fs.writeSync(dstFile.fd, buf);
-        } else {
-          const part = buf.slice(0, n);
-          fs.writeSync(dstFile.fd, part);
-        }
-      }
-    } finally {
-      fs.closeSync(src);
-      if (dstFile !== null) {
-        fs.closeSync(dstFile);
-      }
     }
   }
 
@@ -1089,9 +1019,4 @@ export class DownloadService {
       this.backgroundError = '后台任务释放异常: ' + (err.message ?? String(e));
     }
   }
-}
-
-interface ExportedPaths {
-  paths: string;
-  error: string;
 }

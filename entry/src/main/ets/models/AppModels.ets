@@ -125,6 +125,7 @@ export interface PortData extends VideoInfo {
   cancelled?: boolean;
   tag?: string;
   index?: number;
+  choice?: string;
 }
 
 export interface PortEvent {
@@ -156,6 +157,20 @@ export interface CallReply {
   ok: boolean;
   error?: string;
   result?: string;
+}
+
+export interface RpcAck {
+  ok: boolean;
+  id?: string;
+  error?: string;
+}
+
+export interface RpcReply {
+  ok: boolean;
+  id?: string;
+  state?: string;
+  result?: Object | null;
+  error?: string;
 }
 
 export interface HistoryRec {

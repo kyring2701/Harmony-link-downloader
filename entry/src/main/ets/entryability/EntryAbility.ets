@@ -18,6 +18,7 @@ export default class EntryAbility extends UIAbility {
       want.abilityName ?? '', launchParam.launchReason);
     this.applyStoredTheme();
     this.handleSharedWant(want);
+    AppStorage.setOrCreate('appInForeground', true);
   }
 
   private applyStoredTheme(): void {
@@ -91,10 +92,12 @@ export default class EntryAbility extends UIAbility {
 
   onForeground(): void {
     hilog.info(DOMAIN, TAG, 'EntryAbility onForeground.');
+    AppStorage.setOrCreate('appInForeground', true);
   }
 
   onBackground(): void {
     hilog.info(DOMAIN, TAG, 'EntryAbility onBackground.');
+    AppStorage.setOrCreate('appInForeground', false);
   }
 
   onDestroy(): void {

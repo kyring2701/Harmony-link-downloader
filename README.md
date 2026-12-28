@@ -21,12 +21,13 @@
 - 解析 B 站视频，列出清晰度、编码与音频选项；解析卡片提供清晰度下拉选择。
 - 下载完成后，对分离的视频/音频流由原生 `AVMuxer` 按时间戳做**无损流拷贝合流**，输出 `merged.mp4`，不需要重新编码，也不依赖 FFmpeg 可执行文件。
 - 已验证 B 站视频（含 6P 分 P、3:32 合流视频）解析、下载、合流与带声音播放。
-- 支持粘贴链接解析、下载进度、取消下载。
+- 支持粘贴链接解析、下载进度、取消下载；可暂停/继续、失败/取消/中断后重试，并保留已完成字节续传（跨进程继续需原链接仍可解析）。
 - 解析结果会保存到解析历史；下载完成后会写入已下载历史。
 
 ### 下载与历史管理
 
-- 任务页：任务项支持本地播放、导出/另存为、关联字幕导出和单项删除，另有清空全部任务记录；任务记录持久化。
+- 任务页：活动任务显示实时进度与速度，支持暂停、取消；排队任务可取消排队；暂停/失败/取消/中断任务可继续或重试；历史任务支持本地播放、导出/另存为、关联字幕导出、单项删除与清空全部记录。任务、进度、暂停状态与排队队列持久化到 `tasks.json`；下载中进程被强杀后，重启显示「已中断（应用重启）」并可重试续传。
+- 下载队列：下载进行中可继续解析新链接，解析完成后新任务加入队列，当前下载结束后自动开始下一任务；当前为单下载 worker 串行执行（解析可与下载并行）。
 - 历史页：解析记录 / 已下载记录切换、搜索、按上游分区筛选、删除单条记录、清空记录。
 - 导出 / 另存为：调用系统文件保存选择器（`DocumentViewPicker`）把沙箱中的成片、字幕或封面复制到用户选择的位置。
 
@@ -39,9 +40,10 @@
 
 ### 首页、设置与系统集成
 
-- 首页：链接输入框、粘贴按钮、卡片式结果、下载按钮、状态提示，底部固定输入区（下载中可取消）。
+- 首页：链接输入框、粘贴按钮、卡片式结果、下载按钮、状态提示，底部固定输入区（下载中可暂停/取消，解析中可解析新链接）。
 - 抽屉导航：下载、历史记录、设置、新手帮助、上游分区、最近任务。
-- 设置页：每个文件连接数、编码偏好（兼容/体积/画质/H.264/H.265/AV1/VP9）、显示 HDR/杜比视界版本、同时下载字幕；配置持久化。
+- 设置页：每个文件连接数、编码偏好（兼容/体积/画质/H.264/H.265/AV1/VP9）、显示 HDR/杜比视界版本、同时下载字幕、外观（跟随系统/浅色/深色）；配置持久化。
+- 主题（已在模拟器验证）：全局 DeepSeek 蓝色系资源（浅色/深色），设置页“外观”切换生效，强杀重启后保持，启动恢复主题。
 - B 站扫码登录卡：支持生成并显示二维码、轮询等待/扫码状态、刷新二维码、取消和退出登录入口。已实测二维码生成与显示、等待轮询、取消恢复；因没有可扫码的 B 站账号，**登录成功态、退出登录和登录后 UP 主投稿分页尚未真机走通**。
 - 封面保存：解析卡片支持通过上游 `cover(key, out_dir)` 获取封面并导出 JPG（已用 B 站视频实测）。
 - 字幕文件：下载时会把上游返回的 SRT 字幕（路径/语言/名称）记录到结果卡片与任务记录，可逐个导出（已用 TED 演讲实测简中、英文字幕随视频下载并导出）。
@@ -49,9 +51,9 @@
 
 ## 界面截图
 
-| 首页 | 本地播放 | 选集 |
+| 首页（浅色） | 设置（深色） | 本地播放（历史截图） |
 | --- | --- | --- |
-| ![首页](docs/screenshot.jpg) | ![本地播放](docs/playback.jpg) | ![选集列表](docs/collection.jpg) |
+| ![首页浅色](docs/home-light.png) | ![设置深色](docs/settings-dark.png) | ![本地播放](docs/playback.jpg) |
 
 更多截图：[播放列表](docs/playlist.jpg)、[扫码登录界面](docs/qr-login.jpg)。
 
@@ -71,7 +73,7 @@ ArkUI 页面（entry/src/main/ets/pages/Index.ets）
 - `entry/libs/arm64-v8a/`：`libpython3.12.so.1.0`、OpenSSL、FFI 以及 CPython 的 `lib-dynload/*.so`。
   - 鸿蒙沙箱内无法解压后 `dlopen` 应用目录中的 `.so`，因此扩展模块随 HAP 放在 `libs` 目录。
 - `entry/src/main/resources/rawfile/python312.zip`：CPython 标准库、yt-dlp、原项目 Python 包和 `bridge.py`。
-  - 首次启动解压到应用 `filesDir/python`，用 `.rev` 版本号避免重复解压。
+  - 首次启动解压到应用 `filesDir/python`，用 `.rev_<PY_REV>` 标记避免重复解压；版本变化只重建运行时目录，不清除应用设置、历史、任务、凭据与下载文件。
 - `linkdown_napi.cpp`
   - 提供 `init` 和 `invoke`。
   - 用 `dladdr` 定位模块所在目录并加入 `PYTHONPATH`。
@@ -95,9 +97,11 @@ ArkUI 页面（entry/src/main/ets/pages/Index.ets）
 
 ```bash
 tools/build_hap.sh
+# 或只输出结果/必要错误（完整日志仍在 .build/logs）：
+tools/build_quiet.sh
 ```
 
-脚本依次完成依赖安装、`hvigorw` 构建和 HAP 打包。当前环境的 hvigor 打包进程找不到系统 Java，脚本会在 native/ArkTS 编译成功后用 DevEco 自带 JBR 调用 SDK 的 `app_packing_tool.jar` 生成 HAP。
+脚本在 `bridge.py` 变化时自动重打 Python 运行时 zip，随后完成依赖安装、`hvigorw` 构建和 HAP 打包。当前环境的 hvigor 打包进程找不到系统 Java，脚本会在 native/ArkTS 编译成功后用 DevEco 自带 JBR 调用 SDK 的 `app_packing_tool.jar` 生成 HAP。完整日志写入 `.build/logs/`（已被 git 忽略）。环境自检：`tools/check_env.sh`。
 
 构建产物：
 
@@ -105,21 +109,29 @@ tools/build_hap.sh
 entry/build/default/outputs/default/entry-default-unsigned.hap
 ```
 
-仓库内已放置一份可直接用于模拟器的未签名安装包：
-
-```
-dist/link-downloader-harmonyos-dev-unsigned.hap
-```
-
 ### 安装到模拟器
 
 ```bash
 HDC=/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/hdc
-$HDC -t 127.0.0.1:10100 install -r dist/link-downloader-harmonyos-dev-unsigned.hap
-$HDC -t 127.0.0.1:10100 shell aa start -b com.videodl.app -a EntryAbility
+tools/install_debug.sh          # 需已有在线的鸿蒙模拟器；会安装并启动应用
+# 或手动：
+HDC=/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/hdc
+$HDC list targets
+$HDC -t <serial> install -r entry/build/default/outputs/default/entry-default-unsigned.hap
+$HDC -t <serial> shell aa start -b com.videodl.app -a EntryAbility
 ```
 
+`dist/` 被 git 忽略，其中的旧本地包不代表最新构建，也不随仓库提供；仓库当前不发布预编译 HAP Release，请以本地重新构建的 `entry/build/default/outputs/default/entry-default-unsigned.hap` 为准（模拟器开发用未签名包）。
+
 真机安装需签名：用 DevEco Studio 打开本目录，在 Signing Configs 中自动签名后运行；或自行生成签名后再安装。
+
+## 当前限制与已知问题
+
+- 当前是开发版，并非完整移植：网盘、Telegram、BT/磁力、直播录制、弹幕、图库/小说、Pixiv、FFmpeg 转码/剪辑/GIF/字幕压制、系统后台长时任务与通知等仍待实现；完整对照见 [docs/PARITY.md](docs/PARITY.md)，已知问题见 [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md)。
+- Go 网盘引擎最小验证：Go 1.27.5 c-shared 可交叉编译 AArch64 库，但模拟器应用内 `dlopen` 因 musl `initial-exec TLS` 失败；纯 Go 静态可执行经 `hdc shell` 可运行，但应用沙箱 `execve` 被拒 `Permission denied (13)`。当前未接入网盘，不改为远程服务器方案；准确记录在 [docs/CONTRACTS.md](docs/CONTRACTS.md) §7。
+- 运行中下载一个 worker 串行；重启/跨进程续传依赖重新解析原链接并复用原目录临时文件，受限链接、登录后内容或选项变化可能失败。
+- 真机签名安装、后台长时间/锁屏下载、进程回收后的自动恢复、真实登录与分享、网络切换等尚未验收；模拟器通过不等于真机通过。
+- 项目记忆与接口契约：[AGENTS.md](AGENTS.md)、[docs/STATE.md](docs/STATE.md)、[docs/CONTRACTS.md](docs/CONTRACTS.md)、[docs/BUILD.md](docs/BUILD.md)。
 
 `hdc shell` 的普通 shell 用户无权直接列举应用沙箱文件，可以在应用内复制路径并通过“导出 / 另存为”取出文件。
 
@@ -129,11 +141,11 @@ $HDC -t 127.0.0.1:10100 shell aa start -b com.videodl.app -a EntryAbility
 - 重新打包标准库 zip：
 
   ```bash
-  tools/repack_python_zip.sh [stage目录]
+  tools/repack_python_zip.sh
   ```
 
-  脚本默认使用 `/tmp/ohos_py_stage`，会把仓库的 `bridge.py` 拷入 stage 后重新生成 `entry/src/main/resources/rawfile/python312.zip`。stage 内含上游 Python 核心、依赖包与 CA 证书；换机器重建时需要重新准备 stage（见下）。
-- 修改 `bridge.py` 后要同步递增 `entry/src/main/ets/pages/Index.ets` 中的 `PY_REV`，安装后应用才会重新解压运行时。
+  脚本直接以现有 `entry/src/main/resources/rawfile/python312.zip` 为基线，仅替换其中的 `bridge.py`，确定性重写 zip，并从 zip 哈希生成 `entry/src/main/resources/rawfile/python_rev.txt` 与 `entry/src/main/ets/generated/PythonRev.ets`。不再依赖 `/tmp/ohos_py_stage` 或手工 stage。
+- 修改 `bridge.py` 后无需手动改 `PY_REV`：`tools/build_hap.sh` 会自动检测差异、重打 zip 并生成新版本标记，安装启动后应用按 `.rev_<PY_REV>` 重新解压运行时。
 - 运行库来源：ohos-python release 20261218 的 CPython 3.12.16 standalone 包（含 SSL）。依赖通过 pip 以 `--only-binary=:all: --platform any --python-version 3.12` 下载；CA 证书为 certifi 的 `cacert.pem`。
 - Android 端专用代码（MediaStore 导出、Kotlin 下载服务等）未在鸿蒙侧运行；当前桥接只走可用的 Python 核心路径。
 
@@ -146,10 +158,18 @@ $HDC -t 127.0.0.1:10100 shell aa start -b com.videodl.app -a EntryAbility
 - 神评、弹幕、图库、小说。
 - 剪辑/GIF、字幕压制。
 - 其他站点 Cookie 导入、评论、代理设置。
-- 主题与字号、默认清晰度、仅音频、弹幕版、文件保存目录、内核在线更新。
+- 字号与字体导入、完整视觉对齐（全局蓝色主题与浅/深/跟随系统已实现，待模拟器复测）、默认清晰度、仅音频、弹幕版、文件保存目录、内核在线更新。
 - 收藏夹/多来源列表切换与批量下载、Pixiv 选集、后台任务/通知、悬浮窗。
 - 原版各对话框、底部面板、图标、动效及剩余设置项尚未逐项对齐。
 - 原版的 Java/Kotlin 回调（页面抓取、JS 引擎、自定义加解密、MediaStore 落盘等）仍需在鸿蒙侧提供替代实现。
+
+## 开发自检与功能对照
+
+- `python3 tools/test_bridge.py`：离线 Python 桥接契约测试（fake `android_bridge`）。
+- `python3 tools/check_parity.py [--extract]`：校验并提取原版 Android → 鸿蒙功能对照表（`docs/PARITY.md`、`docs/parity_inventory.json`）。
+- `tools/smoke_test.sh`：先做离线打包/对照表校验，再在有在线模拟器时启动应用做最小进程烟测；无在线设备时返回 2。
+- `tools/check_diff.sh`：查看改动面、`git diff --check` 与产物告警。
+- 当前有效进度、接口契约、已知问题和构建细节见 `docs/STATE.md`、`docs/CONTRACTS.md`、`docs/KNOWN_ISSUES.md`、`docs/BUILD.md`。
 
 ## 许可与声明
 

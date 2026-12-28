@@ -61,18 +61,18 @@
 
 | ID | 模块 | 原版源码位置 | 鸿蒙实现位置 | 依赖 | 状态 | 测试 | 优先级 | 限制 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| PAN-001 | 百度网盘解析/下载 | android/app/src/main/java/com/videodl/app/PanModel.kt | — | Go pan-engine；百度驱动 | 未实现 | 未测试 | 高 | 未集成 Go 引擎 |
-| PAN-002 | 夸克网盘解析/下载 | android/app/src/main/java/com/videodl/app/PanModel.kt | — | Go pan-engine；夸克驱动 | 未实现 | 未测试 | 高 | 未集成 Go 引擎 |
-| PAN-003 | 123 网盘解析/下载 | android/app/src/main/java/com/videodl/app/PanModel.kt | — | Go pan-engine | 未实现 | 未测试 | 中 | 未集成 Go 引擎 |
-| PAN-004 | UC 网盘解析/下载 | android/app/src/main/java/com/videodl/app/PanModel.kt | — | Go pan-engine | 未实现 | 未测试 | 中 | 未集成 Go 引擎 |
-| PAN-005 | 迅雷网盘解析/下载 | android/app/src/main/java/com/videodl/app/PanModel.kt | — | Go pan-engine；迅雷驱动 | 未实现 | 未测试 | 中 | 未集成 Go 引擎与网页登录 |
-| PAN-006 | Mega 网盘解析/下载 | android/app/src/main/java/com/videodl/app/PanModel.kt | — | Go pan-engine | 未实现 | 未测试 | 中 | 未集成 Go 引擎 |
-| PAN-007 | PikPak 网盘解析/下载 | android/app/src/main/java/com/videodl/app/PanModel.kt | — | Go pan-engine；PikPak 驱动 | 未实现 | 未测试 | 中 | 未集成 Go 引擎 |
-| PAN-008 | 网盘账号/扫码/验证码/Captcha | android/app/src/main/java/com/videodl/app/PanUi.kt | — | Go pan-engine | 未实现 | 未测试 | 高 | 无账号管理与验证码交互 |
-| PAN-009 | 网盘目录树/批量任务/传输队列 | android/app/src/main/java/com/videodl/app/PanTransfers.kt | — | Go pan-engine | 未实现 | 未测试 | 高 | 无目录选择、批量、队列 UI |
-| PAN-010 | Go 引擎本地集成（PanEngine） | android/app/src/main/java/com/videodl/app/PanEngine.kt | — | Go；C ABI/NAPI | 未实现 | 未测试 | 高 | 无本机 Go 工具链；P1 可行性待验证 |
-| PAN-011 | 网盘网页登录与 Android 回调替代 | android/app/src/main/java/com/videodl/app/UcLoginActivity.kt | — | ArkWeb | 未实现 | 未测试 | 中 | 原 Android WebView 回调尚未替代 |
-| PAN-012 | 迅雷/BT/磁力任务入口 | android/app/src/main/java/com/videodl/app/TorrentImport.kt | — | Go pan-engine | 未实现 | 未测试 | 中 | 见 DL 模块 |
+| PAN-001 | 百度网盘解析/下载 | android/app/src/main/java/com/videodl/app/PanModel.kt | entry/src/main/ets/services/PanService.ets；pan/internal/provider/baidu | Go pan-engine；百度驱动 | 部分实现 | 2026-12-28 模拟器：Go 引擎注册/账号状态显示；原版扫码登录入口接通，未验证真实账号下载 | 高 | 依赖真实授权账号与网络 |
+| PAN-002 | 夸克网盘解析/下载 | android/app/src/main/java/com/videodl/app/PanModel.kt | entry/src/main/ets/services/PanService.ets；pan/internal/provider/quark | Go pan-engine；夸克驱动 | 部分实现 | 2026-12-28 模拟器：Go 引擎注册/账号状态显示；原版扫码登录入口接通，未验证真实账号下载 | 高 | 依赖真实授权账号与网络 |
+| PAN-003 | 123 网盘解析/下载 | android/app/src/main/java/com/videodl/app/PanModel.kt | entry/src/main/ets/services/PanService.ets；pan/internal/provider/pan123 | Go pan-engine | 部分实现 | 2026-12-28 模拟器：Go 引擎注册/账号状态显示；原版扫码登录入口接通，未验证真实账号下载 | 中 | 依赖真实授权账号与网络 |
+| PAN-004 | UC 网盘解析/下载 | android/app/src/main/java/com/videodl/app/PanModel.kt | entry/src/main/ets/services/PanService.ets；pan/internal/provider/uc | Go pan-engine | 部分实现 | 2026-12-28 模拟器：Go 引擎注册/账号状态显示；原版扫码登录入口接通，未验证真实账号下载 | 中 | 依赖真实授权账号与网络 |
+| PAN-005 | 迅雷网盘解析/下载 | android/app/src/main/java/com/videodl/app/PanModel.kt | entry/src/main/ets/services/PanService.ets；pan/internal/provider/xunlei | Go pan-engine；迅雷驱动 | 部分实现 | 2026-12-28 模拟器：Go 引擎注册/账号状态显示；原版登录命令入口接通，未验证真实账号与网页登录回调 | 中 | 依赖真实账号/Web登录 |
+| PAN-006 | Mega 网盘解析/下载 | android/app/src/main/java/com/videodl/app/PanModel.kt | entry/src/main/ets/services/PanService.ets；pan/internal/provider/mega | Go pan-engine | 模拟器验证通过 | 2026-12-28 正式 HAP 模拟器验证通过：首页识别真实 Mega→正式网盘页真实列表→UI 加入任务→实时进度→暂停/恢复/取消清理→完成 Mega MAC 校验→后台 5s 完成→重启任务同步→打开/导出 | 中 | 仅公开分享；真机/大文件弱网待验 |
+| PAN-007 | PikPak 网盘解析/下载 | android/app/src/main/java/com/videodl/app/PanModel.kt | entry/src/main/ets/services/PanService.ets；pan/internal/provider/pikpak | Go pan-engine；PikPak 驱动 | 部分实现 | 2026-12-28 模拟器：Go 引擎注册/账号状态显示；原版登录命令入口接通，未验证真实账号下载 | 中 | 依赖真实授权账号与网络 |
+| PAN-008 | 网盘账号/扫码/验证码/Captcha | android/app/src/main/java/com/videodl/app/PanUi.kt | entry/src/main/ets/services/PanService.ets；entry/src/main/ets/pages/Index.ets | Go pan-engine | 部分实现 | 2026-12-28 模拟器：accounts 原版命令显示 7 平台状态；startQR/pollQR/logout/refreshAccount/submitCaptcha/cancelCaptcha/pendingCaptchas 已接正式 UI；未做真实账号扫码登录验证 | 高 | 需真实账号授权；网页回调替代未验证 |
+| PAN-009 | 网盘目录树/批量任务/传输队列 | android/app/src/main/java/com/videodl/app/PanTransfers.kt | entry/src/main/ets/services/PanService.ets；entry/src/main/ets/pages/Index.ets | Go pan-engine | 部分实现 | 2026-12-28 模拟器：目录列表/返回上级/单选多选全选/批量加入任务/统一任务页进度/暂停恢复取消删除重试展示均接入并验证 Mega；Go 队列持久化与重启同步验证 | 高 | 目录树深层、其他 Provider 批量、队列高级 UI 待验 |
+| PAN-010 | Go 引擎本地集成（PanEngine） | android/app/src/main/java/com/videodl/app/PanEngine.kt | entry/src/main/ets/services/PanBridge.ets；entry/src/main/ets/services/PanService.ets；entry/src/main/cpp/pan_napi.cpp；pan/cmd/pan-engine/ohos_export.go | Go；C ABI/NAPI | 模拟器验证通过 | 2026-12-28 正式 HAP 模拟器验证通过：libpanbridge+libpanengine 与 CPython 同进程，按需初始化、AssetStore 密钥、Python/Go 任务共存、后台与重启同步、销毁释放验证 | 高 | Go 1.26.5-beta1；真机/内存长跑待验 |
+| PAN-011 | 网盘网页登录与 Android 回调替代 | android/app/src/main/java/com/videodl/app/UcLoginActivity.kt | entry/src/main/ets/services/PanService.ets；entry/src/main/ets/pages/Index.ets | ArkWeb | 部分实现 | 2026-12-28 模拟器：原版登录入口通过 startQR/pollQR 展示二维码/链接；未接入网页登录回调 | 中 | 迅雷/UC 等网页登录回调未接 |
+| PAN-012 | 迅雷/BT/磁力任务入口 | android/app/src/main/java/com/videodl/app/TorrentImport.kt | pan/cmd/pan-engine/ohos_export.go；entry/src/main/ets/pages/Index.ets | Go pan-engine | 部分实现 | 2026-12-28 模拟器：Go 引擎保留 torrent 注册/命令接口，首页 magnet/.torrent 路由至 Go detect；正式 BT 文件选择与下载未接未测 | 中 | Telegram/BT 真实链路待接 |
 
 ## Telegram / BT / 磁力
 

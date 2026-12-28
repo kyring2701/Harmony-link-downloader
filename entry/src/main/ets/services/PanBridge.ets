@@ -1,0 +1,156 @@
+import pan from 'libpanbridge.so';
+import {
+  PanAccount, PanAddProgress, PanAddTasksResult, PanDetectResult, PanEntry, PanOpenResult,
+  PanProgressData, PanProgressItem, PanQRPoll, PanQRView, PanReadyData, PanRemovalReport, PanSettings,
+  PanShareLink, PanTaskView, PanTasksData, PanWireMessage
+} from '../models/PanModels';
+
+interface PanPending {
+  resolve: (value: Object) => void;
+  reject: (reason: Error) => void;
+  timer: number;
+}
+
+interface PanWireRequest {
+  id: number;
+  method: string;
+  params: Object;
+}
+
+/** 通过 libpanengine.so 的 NAPI 桥接复用原版 pan-engine 命令与事件协议。 */
+export class PanBridge {
+  seq: number = 1;
+  ready: boolean = false;
+  version: string = '';
+  engineError: string = '';
+  onReady: (version: string) => void = () => {};
+  onTasks: (data: PanTasksData) => void = () => {};
+  onProgress: (data: PanProgressData) => void = () => {};
+  onAddProgress: (data: PanAddProgress) => void = () => {};
+  onListProgress: (data: Object) => void = () => {};
+  onCaptcha: () => void = () => {};
+  onCleanupWarning: (data: Object) => void = () => {};
+  onFatal: (message: string) => void = () => {};
+  private pending: Map<number, PanPending> = new Map<number, PanPending>();
+
+  initEngine(dataDir: string, downloadDir: string, version: string, accountKeyHex: string): string {
+    this.engineError = '';
+    return pan.init(dataDir, downloadDir, version, accountKeyHex);
+  }
+
+  invoke(method: string, params: Object, timeoutMs: number = 30000): Promise<Object> {
+    return new Promise<Object>((resolve, reject) => {
+      if (!this.ready && method !== 'ping') {
+        reject(new Error('网盘引擎尚未就绪'));
+        return;
+      }
+      const id = this.seq++;
+      const req: PanWireRequest = { id: id, method: method, params: params };
+      const err = pan.invoke(JSON.stringify(req));
+      if (err.length > 0) {
+        reject(new Error(method + ' invoke error: ' + err));
+        return;
+      }
+      const timer = setTimeout(() => {
+        if (this.pending.has(id)) {
+          this.pending.delete(id);
+          reject(new Error('等待网盘引擎响应超时：' + method));
+        }
+      }, timeoutMs);
+      this.pending.set(id, { resolve: resolve, reject: reject, timer: timer });
+    });
+  }
+
+  /** 拉取并分发一批原版事件/回复；返回本次处理的行数。 */
+  pump(): number {
+    let total = 0;
+    for (let round = 0; round < 32; round++) {
+      const raw = pan.pollEvents();
+      if (raw.length === 0) {
+        break;
+      }
+      const lines = raw.split('\n');
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (line.length === 0) {
+          continue;
+        }
+        total++;
+        try {
+          const msg = JSON.parse(line) as PanWireMessage;
+          this.consume(msg);
+        } catch (e) {
+          // 单行异常不阻断其它原版回复和关键事件
+        }
+      }
+      if (raw.split('\n').length < 256) {
+        break;
+      }
+    }
+    return total;
+  }
+
+  private consume(msg: PanWireMessage): void {
+    if (msg.id !== undefined && msg.id !== null && msg.method === undefined) {
+      const wait = this.pending.get(msg.id);
+      if (wait !== undefined) {
+        this.pending.delete(msg.id);
+        clearTimeout(wait.timer);
+        if (msg.error !== undefined && msg.error.length > 0) {
+          wait.reject(new Error(msg.error));
+        } else {
+          wait.resolve(msg.result !== undefined && msg.result !== null ? msg.result : new Object());
+        }
+      }
+      return;
+    }
+    const event = msg.event ?? '';
+    const data = msg.data ?? new Object();
+    switch (event) {
+      case 'ready': {
+        const ready = data as PanReadyData;
+        this.version = ready.version ?? '';
+        this.ready = true;
+        this.onReady(this.version);
+        break;
+      }
+      case 'tasks':
+        this.onTasks(data as PanTasksData);
+        break;
+      case 'progress':
+        this.onProgress(data as PanProgressData);
+        break;
+      case 'addProgress':
+        this.onAddProgress(data as PanAddProgress);
+        break;
+      case 'listProgress':
+        this.onListProgress(data);
+        break;
+      case 'captcha':
+        this.onCaptcha();
+        break;
+      case 'cleanupWarning':
+        this.onCleanupWarning(data);
+        break;
+      case 'error':
+      case 'fatal': {
+        this.engineError = JSON.stringify(data);
+        this.onFatal(this.engineError);
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  shutdown(): string {
+    for (const entry of this.pending.values()) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error('网盘引擎已关闭'));
+    }
+    this.pending.clear();
+    this.ready = false;
+    const res = pan.shutdown();
+    return res;
+  }
+}

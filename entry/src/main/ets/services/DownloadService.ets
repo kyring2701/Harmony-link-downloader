@@ -40,6 +40,8 @@ export class DownloadService {
   onResult: (res: DownloadResult) => void = () => {};
   onHistoryChanged: () => void = () => {};
   persistTasks: () => void = () => {};
+  /** 外部内核（Go 网盘引擎）是否仍有活动任务，用于共用后台连续任务。 */
+  externalActive: () => boolean = () => false;
 
   activeTaskId: string = '';
   activeTitle: string = '';
@@ -837,6 +839,33 @@ export class DownloadService {
     return this.queuePausedAll;
   }
 
+  /** Go 等外部内核任务状态变化后重新评估后台连续任务。 */
+  refreshBackground(): void {
+    this.syncContinuous();
+  }
+
+  /** 发布外部内核（Go）任务完成通知，ID 加 go: 前缀避免与 Python 任务冲突。 */
+  notifyExternal(taskId: string, title: string, text: string): void {
+    this.ensureNotificationPermission();
+    const request: notificationManager.NotificationRequest = {
+      id: this.notifyId('go:' + taskId),
+      content: {
+        notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
+        normal: { title: title, text: text.length > 0 ? text : title }
+      }
+    };
+    try {
+      notificationManager.publish(request).then(() => {
+        this.notificationError = '';
+      }).catch((err: BusinessError) => {
+        this.notificationError = '通知发布失败: ' + (err.code ?? '') + ' ' + (err.message ?? String(err));
+      });
+    } catch (e) {
+      const err = e as BusinessError;
+      this.notificationError = '通知发布异常: ' + (err.message ?? String(e));
+    }
+  }
+
   /** 将完成文件与字幕复制到用户通过系统目录选择器授权的保存目录。 */
   private exportFiles(files: string[], subs: SubFile[], title: string): ExportedPaths {
     const result: ExportedPaths = { paths: '', error: '' };
@@ -857,7 +886,7 @@ export class DownloadService {
           name = safe + ext;
         }
       }
-      const dst = baseDir + '/' + encodeURIComponent(name);
+      const dst = baseDir + '/' + encodeURIComponent(this.uniqueExportName(baseDir, name));
       try {
         this.copyFileSync(src, dst);
         exported.push(dst);
@@ -875,7 +904,7 @@ export class DownloadService {
       }
       const slash = sub.path.lastIndexOf('/');
       const name = slash >= 0 ? sub.path.substring(slash + 1) : sub.path;
-      const dst = baseDir + '/' + encodeURIComponent(name);
+      const dst = baseDir + '/' + encodeURIComponent(this.uniqueExportName(baseDir, name));
       try {
         this.copyFileSync(sub.path, dst);
         exported.push(dst);
@@ -889,7 +918,34 @@ export class DownloadService {
     return result;
   }
 
+  /** 目标目录已有同名文件时自动追加 (1)/(2)…，避免导出覆盖用户文件。 */
+  private uniqueExportName(baseDir: string, name: string): string {
+    if (!this.pathExists(baseDir + '/' + encodeURIComponent(name))) {
+      return name;
+    }
+    const dot = name.lastIndexOf('.');
+    const stem = dot > 0 ? name.substring(0, dot) : name;
+    const ext = dot > 0 ? name.substring(dot) : '';
+    for (let i = 1; i < 1000; i++) {
+      const candidate = stem + ' (' + i.toString() + ')' + ext;
+      if (!this.pathExists(baseDir + '/' + encodeURIComponent(candidate))) {
+        return candidate;
+      }
+    }
+    return stem + ' (' + Date.now().toString() + ')' + ext;
+  }
+
+  private pathExists(path: string): boolean {
+    try {
+      fs.accessSync(path);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
   private copyFileSync(srcPath: string, dstUri: string): void {
+    // dstUri 由 uniqueExportName 选择的全新名称构造，不存在同名用户文件；TRUNC 仅用于确保新文件为空。
     const src = fs.openSync(srcPath, fs.OpenMode.READ_ONLY);
     let dstFile: fs.File | null = null;
     try {
@@ -916,7 +972,7 @@ export class DownloadService {
   }
 
   hasRunning(): boolean {
-    return this.busy;
+    return this.busy || this.externalActive();
   }
 
   // ---------------- 系统通知 / 后台连续任务 ----------------
@@ -977,7 +1033,7 @@ export class DownloadService {
   }
 
   private syncContinuous(): void {
-    if (this.busy) {
+    if (this.hasRunning()) {
       this.startContinuous();
     } else {
       this.stopContinuous();
@@ -999,7 +1055,7 @@ export class DownloadService {
         requestCode: 1
       };
       const agent = await wantAgent.getWantAgent(info);
-      if (!this.busy) {
+      if (!this.hasRunning()) {
         this.bgStarting = false;
         return;
       }
@@ -1013,7 +1069,7 @@ export class DownloadService {
     } finally {
       this.bgStarting = false;
     }
-    if (!this.busy && this.bgRunning) {
+    if (!this.hasRunning() && this.bgRunning) {
       this.stopContinuous();
     }
   }

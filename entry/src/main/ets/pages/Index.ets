@@ -38,6 +38,16 @@ import {
 import { PythonBridge } from '../services/PythonBridge';
 import { DownloadService, DownloadResult } from '../services/DownloadService';
 import { DownloadStore } from '../stores/DownloadStore';
+import { PanService, panStatusLabel } from '../services/PanService';
+import {
+  PanAccount, PanDetectResult, PanEntry, PanOpenResult, PanQRPoll, PanQRView, PanRemovalReport,
+  PanSettings, PanShareLink, PanTaskView, PanAddTasksResult
+} from '../models/PanModels';
+
+interface PanCrumb {
+  id: string;
+  name: string;
+}
 
 @Entry
 @Component
@@ -101,6 +111,41 @@ struct Index {
   @State biliExpired: boolean = false;
   @State qrUri: string = '';
   @State qrMsg: string = '';
+  @State panReady: boolean = false;
+  @State panStarting: boolean = false;
+  @State panError: string = '';
+  @State panNotice: string = '';
+  @State panVersion: string = '';
+  @State panTasks: PanTaskView[] = [];
+  @State panAccounts: PanAccount[] = [];
+  @State panSettings: PanSettings = {
+    downloadDir: '', maxConcurrent: 2, connsPerTask: 8, speedLimitKB: 0,
+    maxAutoRetries: 0, proxy: '', clipboardWatch: false, closeAction: '', theme: ''
+  };
+  @State panLinkInput: string = '';
+  @State panPwd: string = '';
+  @State panDetected: PanShareLink[] = [];
+  @State panSessionId: string = '';
+  @State panProvider: string = '';
+  @State panProviderName: string = '';
+  @State panShareTitle: string = '';
+  @State panEntries: PanEntry[] = [];
+  @State panCrumbs: PanCrumb[] = [];
+  @State panSelectedIds: string[] = [];
+  @State panNeedPassword: boolean = false;
+  @State panPasswordLabel: string = '提取码';
+  @State panWrongPassword: boolean = false;
+  @State panDownloadNote: string = '';
+  @State panLoading: boolean = false;
+  @State panAdding: boolean = false;
+  @State panBusyTaskId: string = '';
+  @State panQrProvider: string = '';
+  @State panQrId: string = '';
+  @State panQrImage: string = '';
+  @State panQrHint: string = '';
+  @State panQrLink: string = '';
+  @State panQrState: string = '';
+  @State panLoginMsg: string = '';
   private timer: number = -1;
   private qrTimer: number = -1;
   private activeKey: string = '';
@@ -123,11 +168,15 @@ struct Index {
   private autoQueue: boolean = false;
   private filesDirPath: string = '';
   private rawInputText: string = '';
+  private pan: PanService = new PanService();
+  private panQrTimer: number = -1;
+  private panInitializing: boolean = false;
 
   aboutToAppear(): void {
     this.bridge = this.service.bridge;
     this.store = this.service.store;
     this.bindService();
+    this.bindPan();
     this.timer = setInterval(() => {
       this.poll();
     }, 400);
@@ -139,6 +188,7 @@ struct Index {
       clearInterval(this.timer);
     }
     this.stopQrTimer();
+    this.stopPanQrTimer();
   }
 
   private async boot(): Promise<void> {
@@ -200,7 +250,10 @@ struct Index {
   }
 
   private consumeShared(): void {
-    if (!this.ready || this.sharedText.length === 0) {
+    if (this.sharedText.length === 0) {
+      return;
+    }
+    if (!this.ready && !this.looksLikeGoInput(this.sharedText)) {
       return;
     }
     const text = this.sharedText;
@@ -211,6 +264,9 @@ struct Index {
   }
 
   private poll(): void {
+    if (this.panReady || this.panInitializing) {
+      this.pan.pumpEvents();
+    }
     if (!this.ready) {
       return;
     }
@@ -248,6 +304,7 @@ struct Index {
     svc.onParseError = (ev: PortEvent) => {
       this.handleParseError(ev);
     };
+    svc.externalActive = () => this.panActiveCount() > 0;
     svc.onResult = (res: DownloadResult) => {
       this.lastTitle = res.title;
       this.files = res.files;
@@ -454,6 +511,10 @@ struct Index {
       this.status = '请先粘贴链接或分享文本';
       return;
     }
+    if (this.looksLikeGoInput(raw)) {
+      this.handleGoInput(raw);
+      return;
+    }
     if (!this.ready) {
       this.status = '解析内核尚未就绪';
       return;
@@ -551,18 +612,802 @@ struct Index {
 
   private clearTasks(): void {
     this.service.clearTasks();
+    if (this.panReady) {
+      this.panClearCompleted();
+    }
   }
 
   private pauseAllTasks(): void {
     this.service.pauseAll();
+    if (this.panReady) {
+      this.panPauseAll();
+    }
   }
 
   private resumeAllTasks(): void {
     this.service.resumeAll();
+    if (this.panReady) {
+      this.panResumeAll();
+    }
   }
 
   private queuedCount(): number {
     return this.service.queuedCount();
+  }
+
+  // ================= 网盘 / BT 引擎（原版 Go pan-engine） =================
+
+  private looksLikeGoInput(text: string): boolean {
+    const lower = text.toLowerCase();
+    if (lower.indexOf('magnet:?') >= 0 || lower.indexOf('.torrent') >= 0) {
+      return true;
+    }
+    const hosts: string[] = [
+      'mega.nz', 'mega.co.nz', 'pan.baidu.com', 'yun.baidu.com',
+      '123pan.com', '123684.com', '123865.com', '123912.com', '123pan.cn',
+      'pan.quark.cn', 'drive.uc.cn', 'pan.xunlei.com', 'pikpak.com', 'mypikpak.com'
+    ];
+    for (let i = 0; i < hosts.length; i++) {
+      if (lower.indexOf(hosts[i]) >= 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private bindPan(): void {
+    const p = this.pan;
+    p.onChanged = () => {
+      this.panTasks = p.taskList();
+      this.panAccounts = p.accounts.slice();
+      this.panSettings = p.settings;
+      this.service.refreshBackground();
+    };
+    p.onReady = () => {
+      this.panReady = true;
+      this.panVersion = p.version;
+      this.panSettings = p.settings;
+      this.panTasks = p.taskList();
+      this.panAccounts = p.accounts.slice();
+      this.service.refreshBackground();
+    };
+    p.onNotice = (message: string) => {
+      this.panNotice = message;
+    };
+    p.onError = (message: string) => {
+      this.panError = message;
+    };
+    p.onTaskFinished = (task: PanTaskView) => {
+      if (this.panInitializing) {
+        return;
+      }
+      if (task.status === 'completed') {
+        this.service.notifyExternal(task.id, '网盘下载完成：' + task.name,
+          this.formatSize(task.size) + ' · ' + task.saveDir);
+      } else if (task.status === 'failed') {
+        this.service.notifyExternal(task.id, '网盘下载失败：' + task.name,
+          task.error.length > 0 ? task.error : '可打开应用重试');
+      }
+    };
+    p.onTaskRemoved = () => {
+      this.panTasks = p.taskList();
+      this.service.refreshBackground();
+    };
+  }
+
+  private panActiveCount(): number {
+    let n = 0;
+    for (let i = 0; i < this.panTasks.length; i++) {
+      const st = this.panTasks[i].status;
+      if (st === 'running' || st === 'queued') {
+        n++;
+      }
+    }
+    return n;
+  }
+
+  private panHasPaused(): boolean {
+    for (let i = 0; i < this.panTasks.length; i++) {
+      if (this.panTasks[i].status === 'paused') {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private allPausedLabel(): string {
+    if (this.service.isQueuePausedAll()) {
+      return '全部继续';
+    }
+    if (this.panHasPaused() && this.panActiveCount() === 0) {
+      return '全部继续';
+    }
+    return '全部暂停';
+  }
+
+  private anyActive(): boolean {
+    return this.busy || this.parsing || this.queuedCount() > 0 || this.panActiveCount() > 0 || this.panStarting;
+  }
+
+  private async panEnsureStarted(): Promise<boolean> {
+    if (this.panReady) {
+      return true;
+    }
+    this.panStarting = true;
+    this.panInitializing = true;
+    this.panError = '';
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const dir = this.filesDirPath + '/downloads';
+      if (!fs.accessSync(dir)) {
+        fs.mkdirSync(dir, true);
+      }
+      await this.pan.ensureStarted(ctx, this.filesDirPath, dir, '1.0.0');
+      this.panReady = this.pan.ready;
+      this.panVersion = this.pan.version;
+      this.panSettings = this.pan.settings;
+      this.panTasks = this.pan.taskList();
+      this.panAccounts = this.pan.accounts.slice();
+      this.panNotice = '网盘引擎已就绪（原版 Go 内核 ' + this.panVersion + '）';
+      this.service.refreshBackground();
+      return true;
+    } catch (e) {
+      const err = e as Error;
+      this.panError = '网盘引擎启动失败：' + (err.message ?? String(e));
+      this.panNotice = this.panError;
+      return false;
+    } finally {
+      this.panStarting = false;
+      this.panInitializing = false;
+    }
+  }
+
+  private async handleGoInput(raw: string): Promise<void> {
+    this.status = '正在识别网盘 / 磁力 / 种子链接…';
+    const ok = await this.panEnsureStarted();
+    if (!ok) {
+      this.status = this.panError;
+      return;
+    }
+    try {
+      const det: PanDetectResult = await this.pan.detect(raw);
+      this.panDetected = det.shares ?? [];
+      if (this.panDetected.length === 0) {
+        this.panNotice = '未识别到可用的网盘、磁力或种子分享链接';
+        this.page = 'pan';
+        this.drawerOpen = false;
+        this.status = this.panNotice;
+        return;
+      }
+      this.page = 'pan';
+      this.drawerOpen = false;
+      this.panLinkInput = raw;
+      this.panNotice = '';
+      if (this.panDetected.length > 1) {
+        this.panNotice = '识别到 ' + this.panDetected.length.toString() + ' 个链接，请选择要打开的一个';
+        this.status = '请选择网盘链接';
+        return;
+      }
+      const link = this.panDetected[0];
+      this.panPwd = link.pwd ?? '';
+      this.status = '已识别 ' + link.providerName + ' 链接';
+      await this.panOpenShare(link, this.panPwd);
+    } catch (e) {
+      const err = e as Error;
+      this.panError = '识别链接失败：' + (err.message ?? String(e));
+      this.panNotice = this.panError;
+      this.page = 'pan';
+      this.drawerOpen = false;
+    }
+  }
+
+  private async panDetectFromInput(): Promise<void> {
+    const raw = this.panLinkInput.trim();
+    if (raw.length === 0) {
+      this.panNotice = '请先粘贴网盘分享链接或磁力链接';
+      return;
+    }
+    if (this.panLoading) {
+      return;
+    }
+    await this.handleGoInput(raw);
+  }
+
+  private async panOpenShare(link: PanShareLink, pwd: string): Promise<void> {
+    if (this.panLoading) {
+      return;
+    }
+    this.panLoading = true;
+    this.panError = '';
+    this.panNotice = '正在打开 ' + link.providerName + ' 分享…';
+    try {
+      if (this.panSessionId.length > 0) {
+        const oldSession = this.panSessionId;
+        this.panSessionId = '';
+        await this.pan.closeShare(oldSession);
+      }
+      const res: PanOpenResult = await this.pan.openShare(link, pwd);
+      this.panProvider = res.provider;
+      this.panProviderName = res.providerName;
+      this.panShareTitle = res.title;
+      if (res.needPassword && res.sessionId.length === 0) {
+        this.panNeedPassword = true;
+        this.panPasswordLabel = res.passwordLabel.length > 0 ? res.passwordLabel : '提取码';
+        this.panWrongPassword = res.wrongPassword;
+        this.panEntries = [];
+        this.panCrumbs = [];
+        this.panSelectedIds = [];
+        this.panNotice = res.wrongPassword ? (this.panPasswordLabel + '错误，请重新输入') : ('请输入' + this.panPasswordLabel);
+        return;
+      }
+      if (res.sessionId.length === 0) {
+        this.panError = '打开分享失败：引擎未返回会话';
+        this.panNotice = this.panError;
+        return;
+      }
+      this.panSessionId = res.sessionId;
+      this.panNeedPassword = false;
+      this.panWrongPassword = false;
+      this.panPasswordLabel = res.passwordLabel;
+      this.panDownloadNote = res.downloadNote ?? '';
+      this.panEntries = res.entries ?? [];
+      this.panSelectedIds = [];
+      const root: PanCrumb = { id: '', name: '根目录' };
+      this.panCrumbs = [root];
+      this.panNotice = this.panEntries.length > 0 ? ('共 ' + this.panEntries.length.toString() + ' 项') : '分享内没有文件';
+    } catch (e) {
+      const err = e as Error;
+      this.panError = '打开分享失败：' + (err.message ?? String(e));
+      this.panNotice = this.panError;
+    } finally {
+      this.panLoading = false;
+    }
+  }
+
+  private async panSubmitPassword(): Promise<void> {
+    if (this.panLoading) {
+      return;
+    }
+    if (this.panDetected.length === 0) {
+      this.panNeedPassword = false;
+      this.panNotice = '请先重新识别分享链接';
+      return;
+    }
+    const link = this.panDetected[0];
+    const pwd = this.panPwd.trim();
+    await this.panOpenShare(link, pwd);
+  }
+
+  private async panChooseLink(link: PanShareLink): Promise<void> {
+    this.panPwd = link.pwd ?? '';
+    await this.panOpenShare(link, this.panPwd);
+  }
+
+  private async panLoadDir(dirId: string): Promise<boolean> {
+    if (this.panSessionId.length === 0) {
+      return false;
+    }
+    this.panLoading = true;
+    this.panError = '';
+    try {
+      const entries: PanEntry[] = await this.pan.listDir(this.panSessionId, dirId);
+      this.panEntries = entries ?? [];
+      this.panSelectedIds = [];
+      return true;
+    } catch (e) {
+      const err = e as Error;
+      this.panError = '读取目录失败：' + (err.message ?? String(e));
+      this.panNotice = this.panError;
+      return false;
+    } finally {
+      this.panLoading = false;
+    }
+  }
+
+  private async panEnterEntry(entry: PanEntry): Promise<void> {
+    if (!entry.isDir) {
+      this.togglePanEntry(entry.id);
+      return;
+    }
+    if (this.panLoading) {
+      return;
+    }
+    const ok = await this.panLoadDir(entry.id);
+    if (ok) {
+      const next = this.panCrumbs.slice();
+      const crumb: PanCrumb = { id: entry.id, name: entry.name };
+      next.push(crumb);
+      this.panCrumbs = next;
+      this.panNotice = '共 ' + this.panEntries.length.toString() + ' 项';
+    }
+  }
+
+  private async panGoParent(): Promise<void> {
+    if (this.panCrumbs.length <= 1) {
+      this.panNotice = '已在分享根目录';
+      return;
+    }
+    if (this.panLoading) {
+      return;
+    }
+    const next = this.panCrumbs.slice();
+    next.pop();
+    const target = next[next.length - 1];
+    const ok = await this.panLoadDir(target.id);
+    if (ok) {
+      this.panCrumbs = next;
+      this.panNotice = '共 ' + this.panEntries.length.toString() + ' 项';
+    }
+  }
+
+  private async panRefreshDir(): Promise<void> {
+    if (this.panCrumbs.length === 0) {
+      return;
+    }
+    const cur = this.panCrumbs[this.panCrumbs.length - 1];
+    const ok = await this.panLoadDir(cur.id);
+    if (ok) {
+      this.panNotice = '已刷新，共 ' + this.panEntries.length.toString() + ' 项';
+    }
+  }
+
+  private async panReopenCurrent(): Promise<void> {
+    if (this.panDetected.length === 0) {
+      return;
+    }
+    await this.panOpenShare(this.panDetected[0], this.panPwd);
+  }
+
+  private panCurrentPath(): string {
+    let out = '';
+    for (let i = 0; i < this.panCrumbs.length; i++) {
+      if (i > 0) {
+        out += ' / ';
+      }
+      out += this.panCrumbs[i].name;
+    }
+    return out;
+  }
+
+  private isPanEntrySelected(id: string): boolean {
+    return this.panSelectedIds.indexOf(id) >= 0;
+  }
+
+  private togglePanEntry(id: string): void {
+    const next = this.panSelectedIds.slice();
+    const at = next.indexOf(id);
+    if (at >= 0) {
+      next.splice(at, 1);
+    } else {
+      next.push(id);
+    }
+    this.panSelectedIds = next;
+  }
+
+  private panSelectAll(): void {
+    if (this.panEntries.length > 0 && this.panSelectedIds.length === this.panEntries.length) {
+      this.panSelectedIds = [];
+      return;
+    }
+    const ids: string[] = [];
+    for (let i = 0; i < this.panEntries.length; i++) {
+      ids.push(this.panEntries[i].id);
+    }
+    this.panSelectedIds = ids;
+  }
+
+  private panSelectedCountLabel(): string {
+    return '下载选中（' + this.panSelectedIds.length.toString() + '）';
+  }
+
+  private async panAddSelected(): Promise<void> {
+    if (this.panAdding || this.panLoading) {
+      return;
+    }
+    if (this.panSessionId.length === 0) {
+      this.panNotice = '请先打开分享并选择文件';
+      return;
+    }
+    const entries: PanEntry[] = [];
+    for (let i = 0; i < this.panEntries.length; i++) {
+      if (this.panSelectedIds.indexOf(this.panEntries[i].id) >= 0) {
+        entries.push(this.panEntries[i]);
+      }
+    }
+    if (entries.length === 0) {
+      this.panNotice = '请先勾选要下载的文件或文件夹';
+      return;
+    }
+    this.panAdding = true;
+    this.panError = '';
+    this.panNotice = '正在加入下载队列…';
+    try {
+      let saveDir = this.panSettings.downloadDir;
+      if (saveDir.length === 0) {
+        saveDir = this.filesDirPath + '/downloads';
+      }
+      if (!fs.accessSync(saveDir)) {
+        fs.mkdirSync(saveDir, true);
+      }
+      const res: PanAddTasksResult = await this.pan.addShareTasks(this.panSessionId, entries, saveDir, '');
+      const added = res.added ?? [];
+      const errs = res.errors ?? [];
+      if (added.length > 0) {
+        this.panSelectedIds = [];
+      }
+      let msg = '已加入 ' + added.length.toString() + ' 个下载任务';
+      if (errs.length > 0) {
+        msg += '；' + errs.length.toString() + ' 个失败：' + errs[0];
+      }
+      this.panNotice = msg;
+      this.panTasks = this.pan.taskList();
+      this.service.refreshBackground();
+    } catch (e) {
+      const err = e as Error;
+      this.panError = '加入下载失败：' + (err.message ?? String(e));
+      this.panNotice = this.panError;
+    } finally {
+      this.panAdding = false;
+    }
+  }
+
+  private panPercent(t: PanTaskView): number {
+    if (t.status === 'completed') {
+      return 100;
+    }
+    if (t.size <= 0) {
+      return 0;
+    }
+    const p = Math.floor(t.downloaded * 100 / t.size);
+    return Math.max(0, Math.min(100, p));
+  }
+
+  private formatSpeed(bps: number): string {
+    if (bps <= 0) {
+      return '';
+    }
+    if (bps >= 1048576) {
+      return (bps / 1048576).toFixed(2) + ' MB/s';
+    }
+    if (bps >= 1024) {
+      return (bps / 1024).toFixed(1) + ' KB/s';
+    }
+    return bps.toString() + ' B/s';
+  }
+
+  private formatEta(sec: number): string {
+    if (sec <= 0) {
+      return '';
+    }
+    if (sec >= 3600) {
+      return Math.floor(sec / 3600).toString() + ' 小时 ' + Math.floor(sec % 3600 / 60).toString() + ' 分';
+    }
+    if (sec >= 60) {
+      return Math.floor(sec / 60).toString() + ' 分 ' + Math.floor(sec % 60).toString() + ' 秒';
+    }
+    return sec.toString() + ' 秒';
+  }
+
+  private panTaskProgressText(t: PanTaskView): string {
+    let text = this.formatSize(t.downloaded);
+    if (t.size > 0) {
+      text += ' / ' + this.formatSize(t.size);
+    }
+    const sp = this.formatSpeed(t.speed);
+    if (sp.length > 0) {
+      text += ' · ' + sp;
+    }
+    const eta = this.formatEta(t.eta);
+    if (eta.length > 0 && (t.status === 'running' || t.status === 'queued')) {
+      text += ' · 剩余 ' + eta;
+    }
+    if (t.conns > 0) {
+      text += ' · ' + t.conns.toString() + ' 连接';
+    }
+    return text;
+  }
+
+  private panTaskFiles(t: PanTaskView): string[] {
+    const out: string[] = [];
+    const outputs = t.outputs ?? [];
+    for (let i = 0; i < outputs.length; i++) {
+      const rel = outputs[i].relative;
+      if (rel.length > 0) {
+        out.push(t.saveDir + '/' + rel);
+      }
+    }
+    if (out.length === 0 && t.filePath.length > 0) {
+      out.push(t.filePath);
+    }
+    return out;
+  }
+
+  private panShareKind(path: string): string {
+    const lower = path.toLowerCase();
+    if (lower.endsWith('.mp4') || lower.endsWith('.mkv') || lower.endsWith('.mov') || lower.endsWith('.ts') || lower.endsWith('.webm')) {
+      return 'video';
+    }
+    if (lower.endsWith('.mp3') || lower.endsWith('.flac') || lower.endsWith('.m4a') || lower.endsWith('.wav')) {
+      return 'audio';
+    }
+    if (lower.endsWith('.jpg') || lower.endsWith('.jpeg') || lower.endsWith('.png') || lower.endsWith('.webp')) {
+      return 'image';
+    }
+    return 'file';
+  }
+
+  private panTaskActionText(t: PanTaskView): string {
+    if (t.status === 'running' && t.phase.length > 0) {
+      return t.phase;
+    }
+    return panStatusLabel(t.status);
+  }
+
+  private async panPauseTask(t: PanTaskView): Promise<void> {
+    if (t.id === this.panBusyTaskId) {
+      return;
+    }
+    this.panBusyTaskId = t.id;
+    try {
+      await this.pan.pauseTask(t.id);
+      this.panNotice = '已暂停：' + t.name;
+    } catch (e) {
+      const err = e as Error;
+      this.panError = '暂停失败：' + (err.message ?? String(e));
+      this.panNotice = this.panError;
+    } finally {
+      this.panBusyTaskId = '';
+    }
+  }
+
+  private async panResumeTask(t: PanTaskView): Promise<void> {
+    if (t.id === this.panBusyTaskId) {
+      return;
+    }
+    this.panBusyTaskId = t.id;
+    try {
+      await this.pan.resumeTask(t.id);
+      this.panNotice = (t.status === 'failed' ? '已重试：' : '已继续：') + t.name;
+      this.panTasks = this.pan.taskList();
+      this.service.refreshBackground();
+    } catch (e) {
+      const err = e as Error;
+      this.panError = '继续失败：' + (err.message ?? String(e));
+      this.panNotice = this.panError;
+    } finally {
+      this.panBusyTaskId = '';
+    }
+  }
+
+  private async panRemoveTask(t: PanTaskView): Promise<void> {
+    if (t.id === this.panBusyTaskId) {
+      return;
+    }
+    this.panBusyTaskId = t.id;
+    try {
+      const report: PanRemovalReport = await this.pan.removeTasks([t.id], true);
+      let msg = '已取消并清理：' + t.name;
+      if (report.deleted > 0) {
+        msg = '已删除任务与文件：' + t.name;
+      } else if (report.failed > 0) {
+        msg = '任务已取消，但有 ' + report.failed.toString() + ' 个临时文件清理失败';
+      }
+      this.panNotice = msg;
+      this.panTasks = this.pan.taskList();
+      this.service.refreshBackground();
+    } catch (e) {
+      const err = e as Error;
+      this.panError = '取消/删除失败：' + (err.message ?? String(e));
+      this.panNotice = this.panError;
+    } finally {
+      this.panBusyTaskId = '';
+    }
+  }
+
+  private async panRetryFailed(): Promise<void> {
+    if (!this.panReady) {
+      return;
+    }
+    try {
+      const n = await this.pan.retryFailed();
+      this.panNotice = '已重试 ' + n.toString() + ' 个失败任务';
+      this.panTasks = this.pan.taskList();
+      this.service.refreshBackground();
+    } catch (e) {
+      const err = e as Error;
+      this.panError = '重试失败：' + (err.message ?? String(e));
+    }
+  }
+
+  private async panPauseAll(): Promise<void> {
+    if (!this.panReady) {
+      return;
+    }
+    try {
+      await this.pan.pauseAll();
+      this.panNotice = '已暂停全部网盘任务';
+    } catch (e) {
+      const err = e as Error;
+      this.panError = '全部暂停失败：' + (err.message ?? String(e));
+    }
+  }
+
+  private async panResumeAll(): Promise<void> {
+    if (!this.panReady) {
+      return;
+    }
+    try {
+      await this.pan.resumeAll();
+      this.panNotice = '已继续全部网盘任务';
+      this.panTasks = this.pan.taskList();
+      this.service.refreshBackground();
+    } catch (e) {
+      const err = e as Error;
+      this.panError = '全部继续失败：' + (err.message ?? String(e));
+    }
+  }
+
+  private async panClearCompleted(): Promise<void> {
+    if (!this.panReady) {
+      return;
+    }
+    try {
+      await this.pan.clearCompleted();
+      this.panTasks = this.pan.taskList();
+    } catch (e) {
+      const err = e as Error;
+      this.panError = '清理网盘记录失败：' + (err.message ?? String(e));
+    }
+  }
+
+  private async panRefreshAccounts(): Promise<void> {
+    if (!this.panReady) {
+      return;
+    }
+    try {
+      this.panAccounts = await this.pan.refreshAccounts();
+      this.panNotice = '账号状态已刷新';
+    } catch (e) {
+      const err = e as Error;
+      this.panLoginMsg = '刷新账号失败：' + (err.message ?? String(e));
+    }
+  }
+
+  private panAccountActiveText(a: PanAccount): string {
+    if (!a.loggedIn) {
+      return '未登录';
+    }
+    if (a.expired) {
+      return '登录已失效';
+    }
+    if (!a.checked) {
+      return '已保存登录信息（待联网校验）';
+    }
+    return '已登录';
+  }
+
+  private panIsQrFor(provider: string): boolean {
+    return this.panQrProvider === provider && this.panQrId.length > 0;
+  }
+
+  private stopPanQrTimer(): void {
+    if (this.panQrTimer >= 0) {
+      clearInterval(this.panQrTimer);
+      this.panQrTimer = -1;
+    }
+  }
+
+  private clearPanQr(): void {
+    this.stopPanQrTimer();
+    this.panQrProvider = '';
+    this.panQrId = '';
+    this.panQrImage = '';
+    this.panQrHint = '';
+    this.panQrLink = '';
+    this.panQrState = '';
+  }
+
+  private async panStartLogin(a: PanAccount): Promise<void> {
+    if (!this.panReady) {
+      this.panLoginMsg = '网盘引擎尚未就绪';
+      return;
+    }
+    if (!a.canLogin) {
+      const note = a.note.length > 0 ? a.note : '该平台暂不支持应用内账号登录';
+      this.panLoginMsg = a.providerName + '：' + note;
+      return;
+    }
+    if (this.panIsQrFor(a.provider)) {
+      this.clearPanQr();
+      this.panLoginMsg = '已取消 ' + a.providerName + ' 登录';
+      return;
+    }
+    this.clearPanQr();
+    this.panLoginMsg = '正在获取 ' + a.providerName + ' 登录二维码…';
+    try {
+      const view: PanQRView = await this.pan.startQR(a.provider);
+      this.panQrProvider = a.provider;
+      this.panQrId = view.id;
+      this.panQrImage = view.image ?? '';
+      this.panQrHint = view.hint ?? '';
+      const qrLink = view.link ?? '';
+      this.panQrLink = qrLink;
+      this.panQrState = '等待扫码';
+      this.panLoginMsg = '';
+      if (qrLink.length > 0) {
+        // PikPak 等需要在浏览器打开链接完成授权，链接由原版引擎给出
+        this.panNotice = '请在浏览器打开授权链接，完成后回到此页';
+      }
+      if (this.panQrId.length > 0) {
+        this.panQrTimer = setInterval(() => {
+          this.panPollQr();
+        }, 2000);
+        this.panPollQr();
+      } else if (this.panQrLink.length > 0) {
+        this.panLoginMsg = '请复制授权链接到浏览器登录，完成后刷新账号状态';
+      } else {
+        this.panLoginMsg = a.providerName + ' 登录入口已调用，但未返回二维码或链接';
+      }
+    } catch (e) {
+      const err = e as Error;
+      const reason = err.message ?? String(e);
+      this.panLoginMsg = a.providerName + '：' + reason;
+      this.panNotice = this.panLoginMsg;
+      this.clearPanQr();
+    }
+  }
+
+  private async panPollQr(): Promise<void> {
+    if (this.panQrProvider.length === 0 || this.panQrId.length === 0) {
+      return;
+    }
+    const provider = this.panQrProvider;
+    const qrId = this.panQrId;
+    try {
+      const res: PanQRPoll = await this.pan.pollQR(provider, qrId);
+      if (provider !== this.panQrProvider || qrId !== this.panQrId) {
+        return;
+      }
+      const pollMsg = res.message ?? '';
+      if (pollMsg.length > 0) {
+        this.panQrState = pollMsg;
+      }
+      if (res.state === 'confirmed') {
+        this.clearPanQr();
+        this.panLoginMsg = '登录成功，正在刷新账号状态…';
+        this.panAccounts = await this.pan.refreshAccounts();
+        this.panLoginMsg = '登录成功，账号状态已刷新';
+        this.panNotice = this.panLoginMsg;
+      } else if (res.state === 'scanned') {
+        this.panQrState = '已扫码，请在手机上确认登录';
+      } else if (res.state === 'waiting') {
+        this.panQrState = '等待扫码';
+      } else if (res.state === 'expired') {
+        this.panLoginMsg = pollMsg.length > 0 ? pollMsg : '二维码已过期，请重新获取';
+        this.clearPanQr();
+      } else if (res.state === 'rejected') {
+        this.panLoginMsg = pollMsg.length > 0 ? pollMsg : '登录被拒绝';
+        this.clearPanQr();
+      }
+    } catch (e) {
+      const err = e as Error;
+      this.panLoginMsg = '查询登录状态失败：' + (err.message ?? String(e));
+    }
+  }
+
+  private async panLogout(a: PanAccount): Promise<void> {
+    if (!this.panReady) {
+      return;
+    }
+    try {
+      await this.pan.logout(a.provider);
+      this.panAccounts = this.pan.accounts.slice();
+      this.panLoginMsg = '已退出 ' + a.providerName + ' 登录';
+      this.panNotice = this.panLoginMsg;
+    } catch (e) {
+      const err = e as Error;
+      this.panLoginMsg = '退出登录失败：' + (err.message ?? String(e));
+    }
   }
   private pasteAndParse(): void {
     if (this.parsing) {
@@ -878,14 +1723,25 @@ struct Index {
         this.exportMsg = '已取消导出';
         return;
       }
-      const src = fs.openSync(path, fs.OpenMode.READ_ONLY);
-      const dst = fs.openSync(uris[0], fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
-      fs.copyFileSync(src.fd, dst.fd);
-      fs.closeSync(src);
-      fs.closeSync(dst);
+      let src: fs.File | null = null;
+      let dst: fs.File | null = null;
+      try {
+        src = fs.openSync(path, fs.OpenMode.READ_ONLY);
+        // 系统保存选择器负责同名文件冲突确认；这里不对目标做预先 TRUNC，避免复制尚未成功就清空用户文件。
+        dst = fs.openSync(uris[0], fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY);
+        await fs.copyFile(src.fd, dst.fd);
+      } finally {
+        if (src !== null) {
+          fs.closeSync(src);
+        }
+        if (dst !== null) {
+          fs.closeSync(dst);
+        }
+      }
       this.exportMsg = '已导出：' + name;
     } catch (e) {
-      this.exportMsg = '导出未完成，请重试';
+      const err = e as BusinessError;
+      this.exportMsg = '导出未完成（请检查存储空间或目标位置后重试）：' + (err.message ?? '');
     }
   }
 
@@ -942,6 +1798,9 @@ struct Index {
     }
     if (this.page === 'history') {
       return '历史记录';
+    }
+    if (this.page === 'pan') {
+      return '网盘 / BT';
     }
     if (this.page === 'settings') {
       return '设置';
@@ -1297,6 +2156,8 @@ struct Index {
         type = utd.UniformDataType.AUDIO;
       } else if (kind === 'image') {
         type = utd.UniformDataType.IMAGE;
+      } else if (kind === 'file') {
+        type = utd.UniformDataType.FILE;
       }
       const data: systemShare.SharedData = new systemShare.SharedData({
         utd: type,
@@ -1420,7 +2281,7 @@ struct Index {
         .maxLines(1)
       if (this.page === 'home') {
         Row({ space: 4 }) {
-          if (this.busy || this.parsing || this.queuedCount() > 0) {
+          if (this.anyActive()) {
             Text('●')
               .fontSize(9)
               .fontColor($r('app.color.ds_warning_text'))
@@ -1485,6 +2346,7 @@ struct Index {
       Scroll() {
         Column({ space: 4 }) {
           this.drawerItem('下载', 'home')
+          this.drawerItem('网盘 / BT', 'pan')
           this.drawerItem('历史记录', 'history')
           this.drawerItem('设置', 'settings')
           this.drawerItem('新手帮助', 'help')
@@ -1897,7 +2759,7 @@ struct Index {
     }
 
     if (this.page === 'home') {
-      Text('当前为功能迭代版：已接入解析下载、无损音视频合流、任务记录、历史记录、分享接收、设置与帮助页。网盘/Telegram/BT/登录/剪辑等能力仍在继续移植。')
+      Text('功能迭代版：已接入解析下载、无损音视频合流、任务记录、历史记录、分享接收，以及原版 Go 网盘引擎的解析、下载与任务管理。Telegram/BT 等能力按原版命令逐步开放。')
         .fontSize(11)
         .fontColor($r('app.color.ds_text_muted'))
         .width('100%')
@@ -2153,8 +3015,618 @@ struct Index {
   }
 
   @Builder
+  panTaskCard(t: PanTaskView) {
+    Column({ space: 5 }) {
+      Row({ space: 6 }) {
+        Text(t.name)
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.ds_text_primary'))
+          .layoutWeight(1)
+          .maxLines(2)
+        Text('Go 网盘')
+          .fontSize(10)
+          .fontColor($r('app.color.ds_primary_text'))
+          .backgroundColor($r('app.color.ds_selected_bg'))
+          .borderRadius(6)
+          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+        Text(this.panTaskActionText(t))
+          .fontSize(11)
+          .fontColor(t.status === 'failed' ? $r('app.color.ds_error_text') :
+            (t.status === 'completed' ? $r('app.color.ds_success') : $r('app.color.ds_primary_text')))
+      }
+      .width('100%')
+      if (t.status !== 'completed') {
+        Progress({ value: this.panPercent(t), total: 100, type: ProgressType.Linear })
+          .width('100%')
+          .color($r('app.color.ds_primary'))
+        Text(this.panTaskProgressText(t))
+          .fontSize(11)
+          .fontColor($r('app.color.ds_text_body'))
+          .width('100%')
+      }
+      if (t.phase.length > 0 && t.status === 'running') {
+        Text(t.phase)
+          .fontSize(11)
+          .fontColor($r('app.color.ds_text_tertiary'))
+          .width('100%')
+      }
+      if (t.error.length > 0) {
+        Text(t.needLogin ? ('需要登录/授权：' + t.error) : ('错误：' + t.error))
+          .fontSize(11)
+          .fontColor($r('app.color.ds_error_text'))
+          .width('100%')
+      }
+      if (t.verified.length > 0) {
+        Text('完整性校验通过：' + t.verified)
+          .fontSize(11)
+          .fontColor($r('app.color.ds_success_text'))
+          .width('100%')
+      }
+      if ((t.notice ?? '').length > 0) {
+        Text(t.notice ?? '')
+          .fontSize(11)
+          .fontColor($r('app.color.ds_text_tertiary'))
+          .width('100%')
+      }
+      if ((t.files ?? 0) > 1) {
+        Text('批量任务：' + (t.files ?? 0).toString() + ' 个文件')
+          .fontSize(11)
+          .fontColor($r('app.color.ds_text_muted'))
+          .width('100%')
+      }
+      Text(t.saveDir)
+        .fontSize(10)
+        .fontColor($r('app.color.ds_text_tertiary'))
+        .width('100%')
+        .copyOption(CopyOptions.LocalDevice)
+      Row({ space: 8 }) {
+        if (t.status === 'running' || t.status === 'queued') {
+          Button('暂停')
+            .height(32)
+            .fontSize(11)
+            .backgroundColor($r('app.color.ds_selected_bg'))
+            .fontColor($r('app.color.ds_primary_text'))
+            .enabled(this.panBusyTaskId !== t.id)
+            .onClick(() => {
+              this.panPauseTask(t);
+            })
+          Button('取消并清理')
+            .height(32)
+            .fontSize(11)
+            .backgroundColor($r('app.color.ds_error_form'))
+            .fontColor($r('app.color.ds_error_text'))
+            .enabled(this.panBusyTaskId !== t.id)
+            .onClick(() => {
+              this.panRemoveTask(t);
+            })
+        } else if (t.status === 'paused') {
+          Button('继续')
+            .height(32)
+            .fontSize(11)
+            .backgroundColor($r('app.color.ds_button'))
+            .fontColor($r('app.color.ds_on_primary'))
+            .enabled(this.panBusyTaskId !== t.id)
+            .onClick(() => {
+              this.panResumeTask(t);
+            })
+          Button('删除并清理')
+            .height(32)
+            .fontSize(11)
+            .backgroundColor($r('app.color.ds_error_form'))
+            .fontColor($r('app.color.ds_error_text'))
+            .enabled(this.panBusyTaskId !== t.id)
+            .onClick(() => {
+              this.panRemoveTask(t);
+            })
+        } else if (t.status === 'failed') {
+          Button('重试')
+            .height(32)
+            .fontSize(11)
+            .backgroundColor($r('app.color.ds_button'))
+            .fontColor($r('app.color.ds_on_primary'))
+            .enabled(this.panBusyTaskId !== t.id)
+            .onClick(() => {
+              this.panResumeTask(t);
+            })
+          if (t.needLogin) {
+            Button('去登录')
+              .height(32)
+              .fontSize(11)
+              .backgroundColor($r('app.color.ds_selected_bg'))
+              .fontColor($r('app.color.ds_primary_text'))
+              .onClick(() => {
+                this.page = 'pan';
+              })
+          }
+          Button('删除并清理')
+            .height(32)
+            .fontSize(11)
+            .backgroundColor($r('app.color.ds_error_form'))
+            .fontColor($r('app.color.ds_error_text'))
+            .enabled(this.panBusyTaskId !== t.id)
+            .onClick(() => {
+              this.panRemoveTask(t);
+            })
+        } else if (t.status === 'completed') {
+          Button('删除任务与文件')
+            .height(32)
+            .fontSize(11)
+            .backgroundColor($r('app.color.ds_error_bg_soft'))
+            .fontColor($r('app.color.ds_error_text'))
+            .enabled(this.panBusyTaskId !== t.id)
+            .onClick(() => {
+              this.panRemoveTask(t);
+            })
+        }
+      }
+      if (t.status === 'completed' && this.panTaskFiles(t).length > 0) {
+        ForEach(this.panTaskFiles(t), (file: string) => {
+          Row({ space: 6 }) {
+            Text(this.baseName(file))
+              .fontSize(11)
+              .fontColor($r('app.color.ds_text_body'))
+              .layoutWeight(1)
+              .maxLines(2)
+            Button('打开')
+              .height(28)
+              .fontSize(11)
+              .backgroundColor($r('app.color.ds_button'))
+              .fontColor($r('app.color.ds_on_primary'))
+              .onClick(() => {
+                this.playFile(file, this.baseName(file));
+              })
+            Button('分享')
+              .height(28)
+              .fontSize(11)
+              .backgroundColor($r('app.color.ds_selected_bg'))
+              .fontColor($r('app.color.ds_primary_text'))
+              .onClick(() => {
+                this.shareFile(file, this.baseName(file), this.panShareKind(file));
+              })
+            Button('导出')
+              .height(28)
+              .fontSize(11)
+              .backgroundColor($r('app.color.ds_selected_bg'))
+              .fontColor($r('app.color.ds_primary_text'))
+              .onClick(() => {
+                this.saveAs(file, this.baseName(file));
+              })
+          }
+          .width('100%')
+        }, (file: string, idx: number) => file + idx)
+      }
+    }
+    .width('100%')
+    .padding(12)
+    .borderRadius(12)
+    .backgroundColor($r('app.color.ds_card_bg'))
+  }
+
+  @Builder
+  panPage() {
+    Column({ space: 12 }) {
+      Column({ space: 6 }) {
+        Row({ space: 8 }) {
+          Text('Go 网盘引擎')
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.ds_text_primary'))
+            .layoutWeight(1)
+          Text(this.panReady ? ('已就绪 ' + this.panVersion) : (this.panStarting ? '正在按需启动…' : '未启动（首次使用自动启动）'))
+            .fontSize(11)
+            .fontColor(this.panReady ? $r('app.color.ds_success') : $r('app.color.ds_text_secondary'))
+        }
+        .width('100%')
+        if (!this.panReady && !this.panStarting) {
+          Button('启用网盘引擎')
+            .height(34)
+            .fontSize(12)
+            .backgroundColor($r('app.color.ds_selected_bg'))
+            .fontColor($r('app.color.ds_primary_text'))
+            .onClick(() => {
+              this.panEnsureStarted();
+            })
+        }
+        Text('原版 Go 内核负责协议解析、下载队列、暂停恢复、断点续传与完整性校验；仅负责统一展示和系统能力。')
+          .fontSize(11)
+          .fontColor($r('app.color.ds_text_muted'))
+          .width('100%')
+        if (this.panError.length > 0) {
+          Text(this.panError)
+            .fontSize(12)
+            .fontColor($r('app.color.ds_error_text'))
+            .width('100%')
+        }
+        if (this.panNotice.length > 0 && this.panError.length === 0) {
+          Text(this.panNotice)
+            .fontSize(12)
+            .fontColor($r('app.color.ds_primary_text'))
+            .width('100%')
+        }
+      }
+      .width('100%')
+      .padding(12)
+      .borderRadius(12)
+      .backgroundColor($r('app.color.ds_card_bg'))
+
+      Column({ space: 8 }) {
+        Text('分享 / 磁力 / 种子')
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.ds_text_primary'))
+          .width('100%')
+        TextInput({ text: this.panLinkInput, placeholder: '粘贴 Mega / 百度 / 123 / 夸克 / UC / 迅雷 / PikPak 分享链接或磁力链接' })
+          .height(46)
+          .fontSize(13)
+          .backgroundColor($r('app.color.ds_input_bg'))
+          .fontColor($r('app.color.ds_text_primary'))
+          .placeholderColor($r('app.color.ds_text_muted'))
+          .onChange((value: string) => {
+            this.panLinkInput = value;
+          })
+        Row({ space: 8 }) {
+          Button(this.panLoading ? '正在读取…' : '识别并打开')
+            .height(38)
+            .fontSize(12)
+            .layoutWeight(1)
+            .backgroundColor($r('app.color.ds_button'))
+            .fontColor($r('app.color.ds_on_primary'))
+            .enabled(!this.panLoading)
+            .onClick(() => {
+              this.panDetectFromInput();
+            })
+          Button('清空')
+            .height(38)
+            .fontSize(12)
+            .backgroundColor($r('app.color.ds_chip_bg'))
+            .fontColor($r('app.color.ds_text_secondary'))
+            .onClick(() => {
+              this.panLinkInput = '';
+              this.panDetected = [];
+              this.panNotice = '';
+              this.panError = '';
+            })
+        }
+        .width('100%')
+        if (this.panDetected.length > 1) {
+          ForEach(this.panDetected, (link: PanShareLink) => {
+            Row({ space: 8 }) {
+              Column({ space: 2 }) {
+                Text(link.providerName + ' · ' + link.id)
+                  .fontSize(12)
+                  .fontColor($r('app.color.ds_text_primary'))
+                  .width('100%')
+                  .maxLines(1)
+                Text(link.url)
+                  .fontSize(10)
+                  .fontColor($r('app.color.ds_text_muted'))
+                  .width('100%')
+                  .maxLines(1)
+              }
+              .layoutWeight(1)
+              Button('打开')
+                .height(30)
+                .fontSize(11)
+                .backgroundColor($r('app.color.ds_selected_bg'))
+                .fontColor($r('app.color.ds_primary_text'))
+                .onClick(() => {
+                  this.panChooseLink(link);
+                })
+            }
+            .width('100%')
+            .padding(8)
+            .borderRadius(8)
+            .backgroundColor($r('app.color.ds_page_bg'))
+          }, (link: PanShareLink, idx: number) => link.provider + link.id + idx)
+        }
+      }
+      .width('100%')
+      .padding(12)
+      .borderRadius(12)
+      .backgroundColor($r('app.color.ds_card_bg'))
+
+      if (this.panNeedPassword) {
+        Column({ space: 8 }) {
+          Text((this.panProviderName.length > 0 ? this.panProviderName + ' · ' : '') + '需要' + this.panPasswordLabel)
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.ds_text_primary'))
+            .width('100%')
+          Row({ space: 8 }) {
+            TextInput({ text: this.panPwd, placeholder: '输入' + this.panPasswordLabel })
+              .height(42)
+              .fontSize(13)
+              .layoutWeight(1)
+              .backgroundColor($r('app.color.ds_input_bg'))
+              .fontColor($r('app.color.ds_text_primary'))
+              .onChange((value: string) => {
+                this.panPwd = value;
+              })
+            Button('打开分享')
+              .height(42)
+              .fontSize(12)
+              .backgroundColor($r('app.color.ds_button'))
+              .fontColor($r('app.color.ds_on_primary'))
+              .enabled(!this.panLoading)
+              .onClick(() => {
+                this.panSubmitPassword();
+              })
+          }
+          .width('100%')
+          if (this.panWrongPassword) {
+            Text('提取码/解密密钥错误，请重试')
+              .fontSize(11)
+              .fontColor($r('app.color.ds_error_text'))
+              .width('100%')
+          }
+        }
+        .width('100%')
+        .padding(12)
+        .borderRadius(12)
+        .backgroundColor($r('app.color.ds_card_bg'))
+      }
+
+      if (this.panSessionId.length > 0) {
+        Column({ space: 8 }) {
+          Row({ space: 8 }) {
+            Column({ space: 2 }) {
+              Text(this.panShareTitle.length > 0 ? this.panShareTitle : '分享文件')
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.ds_text_primary'))
+                .width('100%')
+                .maxLines(2)
+              Text(this.panProviderName + ' · ' + this.panCurrentPath())
+                .fontSize(11)
+                .fontColor($r('app.color.ds_text_secondary'))
+                .width('100%')
+                .maxLines(2)
+            }
+            .layoutWeight(1)
+            Button('刷新')
+              .height(32)
+              .fontSize(11)
+              .backgroundColor($r('app.color.ds_chip_bg'))
+              .fontColor($r('app.color.ds_text_secondary'))
+              .onClick(() => {
+                this.panRefreshDir();
+              })
+          }
+          .width('100%')
+          if (this.panDownloadNote.length > 0) {
+            Text(this.panDownloadNote)
+              .fontSize(11)
+              .fontColor($r('app.color.ds_warning_text'))
+              .width('100%')
+          }
+          Row({ space: 8 }) {
+            Button('返回上级')
+              .height(32)
+              .fontSize(11)
+              .backgroundColor($r('app.color.ds_chip_bg'))
+              .fontColor($r('app.color.ds_text_secondary'))
+              .onClick(() => {
+                this.panGoParent();
+              })
+            Button(this.panEntries.length > 0 && this.panSelectedIds.length === this.panEntries.length ? '取消全选' : '全选')
+              .height(32)
+              .fontSize(11)
+              .backgroundColor($r('app.color.ds_chip_bg'))
+              .fontColor($r('app.color.ds_text_secondary'))
+              .onClick(() => {
+                this.panSelectAll();
+              })
+            Button('重新打开')
+              .height(32)
+              .fontSize(11)
+              .backgroundColor($r('app.color.ds_chip_bg'))
+              .fontColor($r('app.color.ds_text_secondary'))
+              .onClick(() => {
+                this.panReopenCurrent();
+              })
+          }
+          .width('100%')
+          if (this.panLoading) {
+            Text('正在读取目录列表…')
+              .fontSize(12)
+              .fontColor($r('app.color.ds_primary_text'))
+              .width('100%')
+          }
+          if (!this.panLoading && this.panEntries.length === 0) {
+            Text('当前目录为空')
+              .fontSize(12)
+              .fontColor($r('app.color.ds_text_muted'))
+              .width('100%')
+              .padding({ top: 12, bottom: 12 })
+          }
+          ForEach(this.panEntries, (entry: PanEntry) => {
+            Row({ space: 8 }) {
+              Text(this.isPanEntrySelected(entry.id) ? '☑' : '☐')
+                .fontSize(20)
+                .fontColor(this.isPanEntrySelected(entry.id) ? $r('app.color.ds_primary') : $r('app.color.ds_text_muted'))
+                .padding(4)
+                .onClick(() => {
+                  this.togglePanEntry(entry.id);
+                })
+              Column({ space: 2 }) {
+                Text((entry.isDir ? '📁 ' : '📄 ') + entry.name)
+                  .fontSize(13)
+                  .fontColor($r('app.color.ds_text_primary'))
+                  .width('100%')
+                  .maxLines(2)
+                Text(entry.isDir ? '文件夹' : this.formatSize(entry.size))
+                  .fontSize(11)
+                  .fontColor($r('app.color.ds_text_muted'))
+                  .width('100%')
+              }
+              .layoutWeight(1)
+              .onClick(() => {
+                if (entry.isDir) {
+                  this.panEnterEntry(entry);
+                } else {
+                  this.togglePanEntry(entry.id);
+                }
+              })
+              if (entry.isDir) {
+                Button('进入')
+                  .height(30)
+                  .fontSize(11)
+                  .backgroundColor($r('app.color.ds_selected_bg'))
+                  .fontColor($r('app.color.ds_primary_text'))
+                  .onClick(() => {
+                    this.panEnterEntry(entry);
+                  })
+              }
+            }
+            .width('100%')
+            .padding(8)
+            .borderRadius(8)
+            .backgroundColor($r('app.color.ds_page_bg'))
+          }, (entry: PanEntry) => this.panSessionId + entry.id)
+          Button(this.panAdding ? '正在加入下载任务…' : this.panSelectedCountLabel())
+            .height(40)
+            .fontSize(13)
+            .width('100%')
+            .backgroundColor(this.panSelectedIds.length > 0 ? $r('app.color.ds_button') : $r('app.color.ds_disabled_bg'))
+            .fontColor($r('app.color.ds_on_primary'))
+            .enabled(this.panSelectedIds.length > 0 && !this.panAdding && !this.panLoading)
+            .onClick(() => {
+              this.panAddSelected();
+            })
+          Button('查看下载任务')
+            .height(34)
+            .fontSize(12)
+            .width('100%')
+            .backgroundColor($r('app.color.ds_chip_bg'))
+            .fontColor($r('app.color.ds_text_secondary'))
+            .onClick(() => {
+              this.page = 'tasks';
+            })
+        }
+        .width('100%')
+        .padding(12)
+        .borderRadius(12)
+        .backgroundColor($r('app.color.ds_card_bg'))
+      }
+
+      Column({ space: 8 }) {
+        Row({ space: 8 }) {
+          Text('账号与登录')
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.ds_text_primary'))
+            .layoutWeight(1)
+          Button('刷新账号')
+            .height(32)
+            .fontSize(11)
+            .backgroundColor($r('app.color.ds_chip_bg'))
+            .fontColor($r('app.color.ds_text_secondary'))
+            .enabled(this.panReady)
+            .onClick(() => {
+              this.panRefreshAccounts();
+            })
+        }
+        .width('100%')
+        if (this.panLoginMsg.length > 0) {
+          Text(this.panLoginMsg)
+            .fontSize(12)
+            .fontColor($r('app.color.ds_primary_text'))
+            .width('100%')
+        }
+        if (!this.panReady) {
+          Text('启动网盘引擎后可查看各平台登录状态；点击登录会调用原版登录命令，成功与否以引擎返回为准。')
+            .fontSize(11)
+            .fontColor($r('app.color.ds_text_muted'))
+            .width('100%')
+        }
+        ForEach(this.panAccounts, (a: PanAccount) => {
+          Column({ space: 4 }) {
+            Row({ space: 8 }) {
+              Column({ space: 2 }) {
+                Text(a.providerName)
+                  .fontSize(13)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor($r('app.color.ds_text_primary'))
+                  .width('100%')
+                Text(this.panAccountActiveText(a) + (a.nickname.length > 0 ? ' · ' + a.nickname : '') +
+                  (a.vip.length > 0 ? ' · ' + a.vip : ''))
+                  .fontSize(11)
+                  .fontColor(a.loggedIn && !a.expired ? $r('app.color.ds_success_text') : $r('app.color.ds_text_muted'))
+                  .width('100%')
+                if (a.note.length > 0) {
+                  Text(a.note)
+                    .fontSize(10)
+                    .fontColor($r('app.color.ds_text_tertiary'))
+                    .width('100%')
+                }
+              }
+              .layoutWeight(1)
+              if (a.canLogin) {
+                Button(this.panIsQrFor(a.provider) ? '取消登录' : (a.loggedIn ? '重新登录' : '登录'))
+                  .height(30)
+                  .fontSize(11)
+                  .backgroundColor($r('app.color.ds_selected_bg'))
+                  .fontColor($r('app.color.ds_primary_text'))
+                  .onClick(() => {
+                    this.panStartLogin(a);
+                  })
+              }
+              if (a.loggedIn) {
+                Button('退出')
+                  .height(30)
+                  .fontSize(11)
+                  .backgroundColor($r('app.color.ds_chip_bg'))
+                  .fontColor($r('app.color.ds_text_secondary'))
+                  .onClick(() => {
+                    this.panLogout(a);
+                  })
+              }
+            }
+            .width('100%')
+            if (this.panIsQrFor(a.provider)) {
+              Text(this.panQrState.length > 0 ? this.panQrState : '等待扫码')
+                .fontSize(11)
+                .fontColor($r('app.color.ds_primary_text'))
+                .width('100%')
+              if (this.panQrImage.length > 0) {
+                Image(this.panQrImage)
+                  .width(190)
+                  .height(190)
+                  .objectFit(ImageFit.Contain)
+              }
+              if (this.panQrHint.length > 0) {
+                Text(this.panQrHint)
+                  .fontSize(11)
+                  .fontColor($r('app.color.ds_text_secondary'))
+                  .width('100%')
+              }
+              if (this.panQrLink.length > 0) {
+                Text(this.panQrLink)
+                  .fontSize(11)
+                  .fontColor($r('app.color.ds_primary_text'))
+                  .width('100%')
+                  .copyOption(CopyOptions.LocalDevice)
+              }
+            }
+          }
+          .width('100%')
+          .padding(8)
+          .borderRadius(8)
+          .backgroundColor($r('app.color.ds_page_bg'))
+        }, (a: PanAccount) => a.provider + a.loggedIn + a.expired + a.checked + this.panIsQrFor(a.provider) + this.panQrState)
+      }
+      .width('100%')
+      .padding(12)
+      .borderRadius(12)
+      .backgroundColor($r('app.color.ds_card_bg'))
+    }
+    .width('100%')
+  }
+
+  @Builder
   tasksPage() {
-    if (this.tasks.length === 0 && !this.busy) {
+    if (this.tasks.length === 0 && !this.busy && this.panTasks.length === 0 && !this.panStarting) {
       Text('还没有下载任务')
         .fontSize(13)
         .fontColor($r('app.color.ds_text_muted'))
@@ -2221,15 +3693,15 @@ struct Index {
         .fontColor($r('app.color.ds_text_secondary'))
         .width('100%')
     }
-    if (this.tasks.length > 0) {
+    if (this.tasks.length > 0 || this.panTasks.length > 0) {
       Row({ space: 8 }) {
-        Button(this.service.isQueuePausedAll() ? '全部继续' : '全部暂停')
+        Button(this.allPausedLabel())
           .height(36)
           .fontSize(12)
           .backgroundColor($r('app.color.ds_selected_bg'))
           .fontColor($r('app.color.ds_primary_text'))
           .onClick(() => {
-            if (this.service.isQueuePausedAll()) {
+            if (this.allPausedLabel() === '全部继续') {
               this.resumeAllTasks();
             } else {
               this.pauseAllTasks();
@@ -2389,7 +3861,36 @@ struct Index {
       .borderRadius(12)
       .backgroundColor($r('app.color.ds_card_bg'))
     }, (t: DownloadTask, i: number) => t.id + '|' + t.state + '|' + t.progress + '|' + t.status + '|' + t.downloadedBytes)
-    if (this.tasks.length > 0) {
+    if (this.panTasks.length > 0) {
+      Row({ space: 8 }) {
+        Text('Go 网盘任务（' + this.panTasks.length.toString() + '）')
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.ds_text_primary'))
+          .layoutWeight(1)
+        Button('重试失败')
+          .height(32)
+          .fontSize(11)
+          .backgroundColor($r('app.color.ds_selected_bg'))
+          .fontColor($r('app.color.ds_primary_text'))
+          .onClick(() => {
+            this.panRetryFailed();
+          })
+        Button('清理终态')
+          .height(32)
+          .fontSize(11)
+          .backgroundColor($r('app.color.ds_chip_bg'))
+          .fontColor($r('app.color.ds_text_secondary'))
+          .onClick(() => {
+            this.panClearCompleted();
+          })
+      }
+      .width('100%')
+      ForEach(this.panTasks, (t: PanTaskView) => {
+        this.panTaskCard(t)
+      }, (t: PanTaskView) => t.id + '|' + t.status + '|' + t.downloaded + '|' + t.size + '|' + t.phase + '|' + t.speed + '|' + t.error + '|' + t.verified)
+    }
+    if (this.tasks.length > 0 || this.panTasks.length > 0) {
       Button('清理终态任务记录（保留进行中、暂停和可恢复任务）')
         .height(38)
         .fontSize(12)
@@ -2876,7 +4377,7 @@ struct Index {
           .fontSize(13)
           .fontColor($r('app.color.ds_text_secondary'))
           .width('100%')
-        Text('仍在移植：文件导出到相册/公共目录、网盘、Telegram、BT/磁力、站点登录与 Cookie 导入、评论/弹幕、剪辑/GIF、图文/小说/合集选集、封面、主题字号、内核更新与后台下载。')
+        Text('说明：视频解析/下载由内嵌 CPython + yt-dlp 负责；网盘、磁力与种子由原版 Go 网盘引擎负责（与视频内核在同一应用进程共存，互不干扰）。仍在继续完善：Telegram 登录与文件浏览、站点登录与 Cookie 导入、评论/弹幕、剪辑/GIF、图文/小说/合集选集、封面、主题字号与内核更新。')
           .fontSize(13)
           .fontColor($r('app.color.ds_text_secondary'))
           .width('100%')
@@ -2920,6 +4421,17 @@ struct Index {
           Scroll() {
             Column({ space: 12 }) {
               this.tasksPage()
+            }
+            .width('100%')
+            .padding(16)
+          }
+          .layoutWeight(1)
+          .width('100%')
+          .scrollBar(BarState.Off)
+        } else if (this.page === 'pan') {
+          Scroll() {
+            Column({ space: 12 }) {
+              this.panPage()
             }
             .width('100%')
             .padding(16)

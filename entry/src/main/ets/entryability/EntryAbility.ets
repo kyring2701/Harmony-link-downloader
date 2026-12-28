@@ -3,6 +3,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { applyThemeMode } from '../utils/Theme';
+import { shutdownPanEngineGlobal } from '../services/PanService';
 
 const DOMAIN = 0x0000;
 const TAG = 'EmptyAbilitySmoke';
@@ -94,5 +95,10 @@ export default class EntryAbility extends UIAbility {
 
   onBackground(): void {
     hilog.info(DOMAIN, TAG, 'EntryAbility onBackground.');
+  }
+
+  onDestroy(): void {
+    hilog.info(DOMAIN, TAG, 'EntryAbility onDestroy.');
+    shutdownPanEngineGlobal();
   }
 }

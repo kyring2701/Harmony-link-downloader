@@ -34,17 +34,85 @@ type nativeEventPipe struct {
 	lines []string
 }
 
+const (
+	nativeMaxPendingLines = 512
+	nativeMaxDrainLines   = 256
+)
+
 func (q *nativeEventPipe) push(line string) {
 	q.mu.Lock()
+	if len(q.lines) >= nativeMaxPendingLines {
+		q.compactProgressLocked()
+	}
 	q.lines = append(q.lines, line)
 	q.mu.Unlock()
+}
+
+// compactProgressLocked merges queued progress events to the newest item per
+// task while preserving every non-progress line (replies, task state changes,
+// completion/failure/cancel notifications) and their relative order. It only
+// runs when the native consumer is far behind, so normal event ordering is
+// unchanged.
+func (q *nativeEventPipe) compactProgressLocked() {
+	type envelope struct {
+		Event string `json:"event"`
+		Data  struct {
+			Items []json.RawMessage `json:"items"`
+		} `json:"data"`
+	}
+	type progressID struct {
+		ID string `json:"id"`
+	}
+	merged := make(map[string]json.RawMessage)
+	order := make([]string, 0, len(q.lines))
+	kept := make([]string, 0, len(q.lines))
+	for _, line := range q.lines {
+		var msg envelope
+		if json.Unmarshal([]byte(line), &msg) == nil && msg.Event == "progress" && len(msg.Data.Items) > 0 {
+			for _, raw := range msg.Data.Items {
+				var item progressID
+				if json.Unmarshal(raw, &item) == nil && item.ID != "" {
+					if _, ok := merged[item.ID]; !ok {
+						order = append(order, item.ID)
+					}
+					merged[item.ID] = raw
+				}
+			}
+			continue
+		}
+		kept = append(kept, line)
+	}
+	if len(merged) > 0 {
+		var b bytes.Buffer
+		b.WriteString(`{"event":"progress","data":{"items":[`)
+		for i, id := range order {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.Write(merged[id])
+		}
+		b.WriteString(`]}}`)
+		kept = append(kept, b.String())
+	}
+	q.lines = kept
 }
 
 func (q *nativeEventPipe) drain() string {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	out := strings.Join(q.lines, "\n")
-	q.lines = q.lines[:0]
+	if len(q.lines) == 0 {
+		return ""
+	}
+	n := len(q.lines)
+	if n > nativeMaxDrainLines {
+		n = nativeMaxDrainLines
+	}
+	out := strings.Join(q.lines[:n], "\n")
+	// Copy the remainder into a fresh slice so consumed strings can be
+	// garbage-collected and the retained backing array stays small.
+	rest := make([]string, len(q.lines)-n)
+	copy(rest, q.lines[n:])
+	q.lines = rest
 	return out
 }
 

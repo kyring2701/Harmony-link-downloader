@@ -14,3 +14,10 @@ target_link_libraries(linkdown PUBLIC
     libnative_media_codecbase.so
 )
 set_target_properties(linkdown PROPERTIES BUILD_RPATH "$ORIGIN")
+
+add_library(panbridge SHARED pan_napi.cpp)
+target_link_libraries(panbridge PUBLIC
+    libace_napi.z.so
+    libhilog_ndk.z.so
+)
+set_target_properties(panbridge PROPERTIES BUILD_RPATH "$ORIGIN")

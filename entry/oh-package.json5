@@ -6,6 +6,7 @@
   "author": "",
   "license": "UNLICENSED",
   "dependencies": {
-    "liblinkdown.so": "file:./src/main/cpp/types/liblinkdown"
+    "liblinkdown.so": "file:./src/main/cpp/types/liblinkdown",
+    "libpanbridge.so": "file:./src/main/cpp/types/libpanbridge"
   }
 }

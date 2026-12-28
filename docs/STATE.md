@@ -1,25 +1,25 @@
-# STATE — 2026-12-28（本轮）
+# STATE — 2026-12-28（正式接入 Go 网盘引擎）
 
 ## 环境与基线
-- 仓库 `/Users/jikaiyue/Documents/linkdown`，分支 `main`，L6 起点 `f0bf3e5`；`移植复盘.txt` 为用户文件，保留且不提交。
-- 模拟器 `127.0.0.1:5555`（HVD `mt`，API 26）；构建 `tools/build_quiet.sh`，安装 `tools/install_debug.sh 127.0.0.1:5555`；日志在 `.build/logs/`（不提交）。
-- 运行时：`Index.ets → services/PythonBridge.ets + DownloadService.ets → liblinkdown.so → CPython 3.12.16 → python/bridge.py → 上游 android_bridge/app.core/yt-dlp`；合流用原生 AVMuxer/AVDemuxer；Go 引擎尚未接入正式应用（L5/L6 隔离验证见下，TLS/dlopen 与沙箱 execve 限制见 CONTRACTS §7）。
+- 仓库 `/Users/jikaiyue/Documents/linkdown`，分支 `main`，L6 起点 `0426546`；`移植复盘.txt` 为用户文件，保留且不提交。
+- 模拟器 `127.0.0.1:5555`（API 26）；构建 `tools/build_quiet.sh`，Go 增量构建 `tools/build_pan_engine.sh`，安装 `tools/install_debug.sh 127.0.0.1:5555`；日志在 `.build/logs/`（不提交）。
+- 正式应用同进程双内核：`Index.ets → PythonBridge/DownloadService → liblinkdown.so → CPython 3.12.16 → python/bridge.py → 上游 android_bridge/app.core/yt-dlp`；`Index.ets → PanService/PanBridge → libpanbridge.so（pan_napi.cpp）→ libpanengine.so（原版 Go pan-engine，ohosnapi）`。合流继续使用 AVMuxer/AVDemuxer。
 
-## 本轮已完成并验证
-- **任务管理修复**：`DownloadStore.add` 超 100 条只淘汰可清理终态（不删活跃/暂停/排队/待恢复）；`markInterrupted` 保留 Queued 顺序、Paused 暂停、非终态可恢复；`tools/test_store.mjs`（54 assertions）通过。Python `parse` key 上限 64 释放最旧，`PythonBridge.pinKey/unpinKey` 保护活动/排队任务 key。
-- **后台下载**：新增 `services/DownloadService.ets`（队列调度、事件处理、活动任务、DATA_TRANSFER 连续任务、通知、保存目录自动另存、导出文件）；`tools/build_quiet.sh` 与 `tools/install_debug.sh` 成功（HAP ~29.10MB）。模拟器实测：Home 后后台下载≥60s 字节持续增长（23.4→93.4MB、32.6→92.3MB），重进前台恢复进度并完成；通知授权弹窗、进度通知与完成通知、DATA_TRANSFER 系统通知验证通过；完成后系统任务通知释放。锁屏/进程回收/真机待验收。
-- **常用视频功能**：默认清晰度、仅音频、默认音频质量、自定义保存目录（设置项/持久化/UI + 流水线接入）；多链接批量解析（模拟器 2/2 成功）；合集多选/全选批量加入现有队列；任务页全部暂停/继续；已完成文件系统打开、分享面板、导出（`Download/big.mp4`，提示“已导出：big.mp4”）。
-- **分享文本/多链接提取**：复用上游 `app.core.links`（`extract_urls`/`unwrap_links`/`no_link_reason`），`python/bridge.py` 统一提取（`extract_links`、parse/reparse 入口），`PythonBridge.extractLinks` + `Index.submitInput` 统一所有入口（手动输入/粘贴按钮/系统分享冷热启动/历史重解析/失败重试/批量/合集）。根因：手动/粘贴/历史把整段分享文案原样传给下游，上游解析只认 URL；系统分享旧正则丢 URL 尾字符。修复：保留 URL 参数/编码/片段，仅修剪尾部中文标点/空白；识别不到给出中文提示；`PasteButton` 安全控件解决 API 26 `READ_PASTEBOARD` 权限（system_basic 普通按钮不可用）。离线 20 例通过；模拟器原文分享文本、纯链接、粘贴按钮、冷热分享解析一致；B站原始文本解析到 BV 链接并成功得到视频结果（非下载）。
-- **主题**：DeepSeek 蓝浅/深色已在模拟器验证，深色持久化重启正常；`themeMode` 当前继承设备保存值。
-- **Go 内核 L5（隔离实验，正式应用未改）**：`experiments/ohos-go-probe` 用 `star4277/ohos-go` `v1.26.5-beta1`（commit `19667c7abfc332f848b5bd1f293e4aeb0e9991a9`，BSD-3-Clause）编译的最小 `c-shared` 库，在模拟器 `com.example.goohosverify` HAP 进程内经 NAPI 实际加载并调用；字符串传递/释放、重复调用、4 个 C++ 线程、8 个 goroutine、HTTPS 200、应用沙箱文件读写通过，逐字节复用原版 `pan/internal/share/{detect,share}.go`（`PROBE_RESULT=PASS`）。
-- **Go 内核 L6（原版 pan-engine 真实复用，模拟器验证通过，正式应用未改）**：`experiments/ohos-pan-l6` 保持同一 OHOS Go 1.26.5 工具链，隔离副本生成 vendor 并仅降低副本 go 指令元数据后编译原版 `./cmd/pan-engine`（`internal/provider/...` 等全部包 rc=0，10 个注册 provider 均编译/注册）。新增 `pan/cmd/pan-engine/ohos_export.go` 复用原版 command server/methods/bridge/JSON 协议与事件，经 NAPI `init/invoke/pollEvents/shutdown` 在 `com.example.panohosl6` HAP 进程内运行。真实公开 Mega 链接：detect/openShare/listDir 返回 6,423,678 字节文件，原版下载引擎进度 318 次，pause 后稳定（downloaded=181248、部分文件存在），resume 继续，completed 后 `verified=Mega MAC`、`.pandl` 清理、SHA-256 `bd4eff...7acd` 与主机基准一致；第二任务 removeMany(deleteFile=true) 返回 partial deleted 且临时/最终文件均清理。**限制**：同一工具链未升级到 Go 1.27；其他需登录 provider（baidu/pan123/pikpak/quark/uc/xunlei）、Telegram（缺凭据）和 torrent（未做真实 swarm/DHT）仅编译/注册，未逐项真机/网络验证；仅模拟器、未接入正式应用。脚本 `experiments/ohos-pan-l6/scripts/{build,run_emulator_l6,setup_toolchain}.sh`，详见该目录 README。
+## 本轮已完成并验证（模拟器）
+- **正式 HAP 接入 Go**：最小化复用 L6 NAPI（`pan_napi.cpp`、`types/libpanbridge`、`tools/build_pan_engine.sh`，隔离构建副本，不修改上游 `go.mod`/原版业务包），`entry/libs/arm64-v8a/libpanengine.so` 随 HAP 打包；Go 引擎按需 `init/invoke/pollEvents/shutdown`，AssetStore 生成 32 字节安装级密钥经 `PAN_ENGINE_KEY` 交给原版 `account.Protector`，失败时回退沙箱 `account.key`；`EntryAbility.onDestroy` 释放引擎。正式 HAP 63,252,719 字节（接入前文档记录 ~29.10MB，+34.15MB）。
+- **Mega 真实链路（正式 UI）**：真实公开 Mega 分享在首页自动识别并进入网盘页；`detect/openShare/listDir` 显示真实文件列表（6.1MB EPUB）；用户通过正式 UI 选中并批量加入下载任务；任务页实时显示 Go 进度/速度/大小；暂停、继续、取消并清理、删除任务与文件、完成后打开预览、导出/另存为（异步复制，已导出文件）均验证；完成后原版 `Mega MAC` 校验通过；网络/错误重试入口由原版事件驱动。
+- **任务生命周与共存**：Go 队列持久化，应用重启后自动重新同步任务并显示完成结果与校验；下载中按 Home 退后台 5 秒后返回，任务已完成且校验通过；Python 直链解析/下载在最终 HAP 正常完成，并与 Go 任务同进程执行、互不停止（独立任务来源前缀 `py-` / Go 任务 ID，统一任务页展示，后台连续任务按两类活跃状态共同判断）。
+- **事件队列/导出加固**：`ohos_export.go` 对 `nativeEventPipe` 增加 512 条积压上限、单次 drain 256 条，积压时按任务合并 progress 但保留全部非进度关键事件；手动导出改为异步 `fs.copyFile` 且不对目标预先 TRUNC，失败关闭 fd 并提示存储/目标错误；Python 自动另存继续用 `uniqueExportName` 自动追加 (1)/(2) 防覆盖。
+- **原版命令复用**：正式 UI 已调用 `detect/openShare/listDir/addShareTasks/closeShare/listTasks/getSettings/accounts/startQR/pollQR/logout/refreshAccount/pause/pauseAll/resume/resumeAll/removeMany/clearCompleted/retryFailed/submitCaptcha/cancelCaptcha/pendingCaptchas`；原版业务源码修改 0 行（仅 `pan/cmd/pan-engine/ohos_export.go` 移植/事件桥接层改动）。
+- **Provider 状态**：Mega 模拟器真实解析/浏览/下载/暂停恢复/校验/清理/后台/重启验证通过；baidu、pan123、quark、uc、xunlei、pikpak 已在 Go 引擎编译注册并显示账号状态，原版扫码/授权登录命令入口已接 UI（`startQR/pollQR/logout/refreshAccount`），真实账号登录与下载未验证（需授权账号）；Telegram/BT 保留原版注册与命令接口，正式 UI 的文件列表/选择/实际下载/Telegram 登录浏览未接入未测试。首页视频/普通直链继续走 Python，网盘域名与 magnet/.torrent 走 Go detect；磁力/种子完整选择下载 UI 待接。
 
 ## 当前产物与测试
-- 最新 HAP：`entry/build/default/outputs/default/entry-default-unsigned.hap`；PY_REV `py-91032a6025ca`。
-- `python3 tools/test_bridge.py` → 18 checks pass；`python3 tools/test_link_extract.py` → 20 cases pass；`node tools/test_store.mjs` → 54 assertions pass；`python3 tools/check_parity.py` 通过。
-- 模拟器设备内测试任务（big 完成任务、Big Buck Bunny 等）与导出文件仅在设备沙箱；设置恢复为 `defaultRes=0/audioOnly=false/audioQuality=best/wantSubs=true`。
+- 最新 HAP：`entry/build/default/outputs/default/entry-default-unsigned.hap`（63,252,719 bytes）；PY_REV `py-91032a6025ca`。
+- `python3 tools/check_parity.py` 通过（91 rows/6 groups）；`python3 tools/test_bridge.py` 18 checks pass。
+- 模拟器设备内保留 Python 已完成任务与 Go 已完成任务/文件（测试用）；日志/截图/临时 UI dump 不入库。
 
 ## 下一步
-1. 文档/README 同步提交；真机验收（签名、后台长时/锁屏、进程回收、真实登录/分享、后台大文件/多任务/网络切换、功耗）。
-2. 剩余 P2-P4：L6 已验证原版 Go `pan-engine` Mega 真实链路；后续再做正式应用接入设计与开关、其他网盘登录/Cookie/凭据验证、Telegram/BT 真实传输验证及 Go/系统下载器接入评估；直播/弹幕/图库/小说/Pixiv、FFmpeg 高级媒体处理、原版完整 UI/字号/图标与动效（本轮仅记录动画待办：页面/抽屉/底部面板/对话框/卡片增删/进度平滑/按钮反馈/主题切换/返回手势过渡，未开发）。
-3. 已知限制：多链接批量解析为解析全部并加入当前队列（非并行 worker）；默认保存目录/真实视频选档未逐档回归；`exportPath` 暂未落盘。
+1. 真机验收（签名、后台长时/锁屏/进程回收、真实登录/分享、后台大文件/多任务/网络切换、功耗、通知权限与完成通知可视化确认）。
+2. 其他网盘真实账号扫码与下载验证、凭据保护去留/回退可观测性。
+3. 磁力/本地种子文件列表与选择、BT 真实下载、Telegram 登录及文件浏览；原版剩余 UI/设置/视频高级能力。
+4. 已知限制：Go 官方工具链停在 1.26.5-beta1；Mega 外的网盘未做完整真实链路验证；Python 自动另存的 1MB 分块复制仍为同步执行（仅导出新增唯一文件名场景），手动导出已异步。

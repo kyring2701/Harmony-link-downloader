@@ -37,6 +37,9 @@ type nativeEventPipe struct {
 const (
 	nativeMaxPendingLines = 512
 	nativeMaxDrainLines   = 256
+	// 非进度事件（回复、终态、验证码等）不能丢弃，但也不能无限增长。
+	// 达到硬上限时只淘汰最早的低优先级进度/提示类事件。
+	nativeHardPendingLines = 16384
 )
 
 func (q *nativeEventPipe) push(line string) {
@@ -44,8 +47,48 @@ func (q *nativeEventPipe) push(line string) {
 	if len(q.lines) >= nativeMaxPendingLines {
 		q.compactProgressLocked()
 	}
+	if len(q.lines) >= nativeHardPendingLines {
+		q.dropLowPriorityLocked()
+	}
 	q.lines = append(q.lines, line)
 	q.mu.Unlock()
+}
+
+func nativeEventName(line string) string {
+	const marker = `"event":"`
+	i := strings.Index(line, marker)
+	if i < 0 {
+		return ""
+	}
+	rest := line[i+len(marker):]
+	j := strings.IndexByte(rest, '"')
+	if j < 0 {
+		return ""
+	}
+	return rest[:j]
+}
+
+// dropLowPriorityLocked removes at most one oldest expendable line when the
+// backlog reaches the hard limit. Replies and terminal task events (tasks,
+// error, fatal, captcha, xunleiWeb) are never dropped here.
+func (q *nativeEventPipe) dropLowPriorityLocked() {
+	// 第一轮：合并后的 progress（后续进度/ tasks 快照会补齐最新值）。
+	for i, line := range q.lines {
+		if nativeEventName(line) == "progress" {
+			q.lines = append(q.lines[:i], q.lines[i+1:]...)
+			return
+		}
+	}
+	// 第二轮：可丢弃的过程提示。
+	for i, line := range q.lines {
+		switch nativeEventName(line) {
+		case "addProgress", "listProgress", "cleanupWarning":
+			q.lines = append(q.lines[:i], q.lines[i+1:]...)
+			return
+		}
+	}
+	// 极端情况下全是不可丢失的事件：保留全部，不能为了有界而破坏协议。
+	log.Printf("native event backlog exceeds %d non-progress lines; keeping all critical events", nativeHardPendingLines)
 }
 
 // compactProgressLocked merges queued progress events to the newest item per
@@ -66,9 +109,13 @@ func (q *nativeEventPipe) compactProgressLocked() {
 	merged := make(map[string]json.RawMessage)
 	order := make([]string, 0, len(q.lines))
 	kept := make([]string, 0, len(q.lines))
+	progressAt := -1
 	for _, line := range q.lines {
 		var msg envelope
 		if json.Unmarshal([]byte(line), &msg) == nil && msg.Event == "progress" && len(msg.Data.Items) > 0 {
+			if progressAt < 0 {
+				progressAt = len(kept)
+			}
 			for _, raw := range msg.Data.Items {
 				var item progressID
 				if json.Unmarshal(raw, &item) == nil && item.ID != "" {
@@ -92,7 +139,13 @@ func (q *nativeEventPipe) compactProgressLocked() {
 			b.Write(merged[id])
 		}
 		b.WriteString(`]}}`)
-		kept = append(kept, b.String())
+		if progressAt < 0 || progressAt > len(kept) {
+			progressAt = len(kept)
+		}
+		// 放回第一条进度事件的位置，保证不越过其后产生的 tasks 终态快照。
+		kept = append(kept, "")
+		copy(kept[progressAt+1:], kept[progressAt:])
+		kept[progressAt] = b.String()
 	}
 	q.lines = kept
 }

@@ -3,6 +3,9 @@ import { common } from '@kit.AbilityKit';
 import { systemShare } from '@kit.ShareKit';
 import { uniformTypeDescriptor as utd } from '@kit.ArkData';
 import { fileIo as fs, picker, fileUri } from '@kit.CoreFileKit';
+import { webview } from '@kit.ArkWeb';
+import { cryptoFramework } from '@kit.CryptoArchitectureKit';
+import { util } from '@kit.ArkTS';
 import { applyThemeMode, normalizeThemeMode, THEME_CHOICES, ThemeChoice, THEME_SYSTEM } from '../utils/Theme';
 import { PY_REV } from '../generated/PythonRev';
 
@@ -41,12 +44,47 @@ import { DownloadStore } from '../stores/DownloadStore';
 import { PanService, panStatusLabel } from '../services/PanService';
 import {
   PanAccount, PanDetectResult, PanEntry, PanOpenResult, PanQRPoll, PanQRView, PanRemovalReport,
-  PanSettings, PanShareLink, PanTaskView, PanAddTasksResult
+  PanSettings, PanShareLink, PanTaskView, PanAddTasksResult, PanXunleiWeb, PanCaptchaItem
 } from '../models/PanModels';
 
 interface PanCrumb {
   id: string;
   name: string;
+}
+
+interface PanRow {
+  entry: PanEntry;
+  depth: number;
+  parentId: string;
+}
+
+interface PanTaskStatusOnly {
+  status?: string;
+}
+
+interface PanTasksFile {
+  tasks?: PanTaskStatusOnly[];
+}
+
+interface PanPersistedInfo {
+  total: number;
+  unfinished: boolean;
+}
+
+interface XunleiSimpleResult {
+  error?: string;
+  status?: string;
+  uid?: string;
+  title?: string;
+  next?: string;
+  files?: Object[];
+  file?: Object;
+  url?: string;
+  digest?: string;
+  dir?: string;
+  backup?: string;
+  owned?: boolean;
+  taskId?: string;
 }
 
 @Entry
@@ -146,6 +184,19 @@ struct Index {
   @State panQrLink: string = '';
   @State panQrState: string = '';
   @State panLoginMsg: string = '';
+  @State panRows: PanRow[] = [];
+  @State panExpanded: string[] = [];
+  @State panCaptchas: PanCaptchaItem[] = [];
+  @State panCaptchaCode: string = '';
+  @State panCaptchaBusy: boolean = false;
+  @State panWebOpen: boolean = false;
+  @State panWebUrl: string = '';
+  @State panWebKind: string = '';
+  @State panWebMsg: string = '';
+  @State panTokenOpen: boolean = false;
+  @State panTokenProviderName: string = '';
+  @State panTokenInput: string = '';
+  @State panTokenMsg: string = '';
   private timer: number = -1;
   private qrTimer: number = -1;
   private activeKey: string = '';
@@ -171,6 +222,24 @@ struct Index {
   private pan: PanService = new PanService();
   private panQrTimer: number = -1;
   private panInitializing: boolean = false;
+  private panChildrenMap: Map<string, PanEntry[]> = new Map<string, PanEntry[]>();
+  private panPersistedTotal: number = 0;
+  private panTokenProvider: string = '';
+  private xunleiWeb: webview.WebviewController = new webview.WebviewController();
+  private loginWeb: webview.WebviewController = new webview.WebviewController();
+  private xunleiWebAttached: boolean = false;
+  private xunleiScript: string = '';
+  private xunleiQueue: PanXunleiWeb[] = [];
+  private xunleiPending: PanXunleiWeb | null = null;
+  private xunleiPayload: string = '';
+  private xunleiBusy: boolean = false;
+  private xunleiInjected: boolean = false;
+  private xunleiResultTimer: number = -1;
+  private xunleiTimeoutTimer: number = -1;
+  private xunleiStartedAt: number = 0;
+  private loginPollTimer: number = -1;
+  private loginPollBusy: boolean = false;
+  private loginPollAttempts: number = 0;
 
   aboutToAppear(): void {
     this.bridge = this.service.bridge;
@@ -189,6 +258,8 @@ struct Index {
     }
     this.stopQrTimer();
     this.stopPanQrTimer();
+    this.stopLoginPoll();
+    this.stopXunleiTimers();
   }
 
   private async boot(): Promise<void> {
@@ -239,6 +310,11 @@ struct Index {
       this.loadHistory();
       this.refreshBiliStatus();
       this.consumeShared();
+      // 冷启动仅在确有未完成的 Go 任务时恢复引擎；已完成记录在打开任务页时按需加载
+      const persisted = this.readPanPersisted();
+      if (persisted.unfinished) {
+        this.panEnsureStarted();
+      }
     } catch (e) {
       const err = e as BusinessError;
       this.status = '初始化失败: ' + (err.message ?? String(e));
@@ -266,6 +342,9 @@ struct Index {
   private poll(): void {
     if (this.panReady || this.panInitializing) {
       this.pan.pumpEvents();
+    }
+    if (!this.panReady && !this.panStarting && this.page === 'tasks' && this.panPersistedTotal > 0) {
+      this.panEnsureStarted();
     }
     if (!this.ready) {
       return;
@@ -661,6 +740,7 @@ struct Index {
       this.panTasks = p.taskList();
       this.panAccounts = p.accounts.slice();
       this.panSettings = p.settings;
+      this.panCaptchas = p.captchas.slice();
       this.service.refreshBackground();
     };
     p.onReady = () => {
@@ -669,6 +749,7 @@ struct Index {
       this.panSettings = p.settings;
       this.panTasks = p.taskList();
       this.panAccounts = p.accounts.slice();
+      this.panCaptchas = p.captchas.slice();
       this.service.refreshBackground();
     };
     p.onNotice = (message: string) => {
@@ -693,6 +774,48 @@ struct Index {
       this.panTasks = p.taskList();
       this.service.refreshBackground();
     };
+    p.onXunleiWeb = (req: PanXunleiWeb) => {
+      this.handleXunleiWeb(req);
+    };
+  }
+
+  /** 读取 Go 队列持久化的任务摘要，用于冷启动判断是否需要恢复引擎。 */
+  private readPanPersisted(): PanPersistedInfo {
+    const out: PanPersistedInfo = { total: 0, unfinished: false };
+    try {
+      if (this.filesDirPath.length === 0) {
+        return out;
+      }
+      const path = this.filesDirPath + '/pan-engine/tasks.json';
+      if (!fs.accessSync(path)) {
+        return out;
+      }
+      const stat = fs.statSync(path);
+      if (stat.size <= 0) {
+        return out;
+      }
+      if (stat.size > 16 * 1024 * 1024) {
+        // 超大任务文件不阻塞冷启动，交给引擎内部恢复
+        out.total = 1;
+        out.unfinished = true;
+        return out;
+      }
+      const text = fs.readTextSync(path);
+      const parsed = JSON.parse(text) as PanTasksFile;
+      const list = parsed.tasks ?? [];
+      out.total = list.length;
+      for (let i = 0; i < list.length; i++) {
+        const st = list[i].status ?? '';
+        if (st === 'queued' || st === 'running' || st === 'paused') {
+          out.unfinished = true;
+          break;
+        }
+      }
+    } catch (e) {
+      // 任务文件异常时保持按需启动，进入网盘页会重新校验
+    }
+    this.panPersistedTotal = out.total;
+    return out;
   }
 
   private panActiveCount(): number {
@@ -727,6 +850,49 @@ struct Index {
 
   private anyActive(): boolean {
     return this.busy || this.parsing || this.queuedCount() > 0 || this.panActiveCount() > 0 || this.panStarting;
+  }
+
+  private panSpeedOptions(): SelectOption[] {
+    return [
+      { value: '不限速' }, { value: '256 KB/s' }, { value: '512 KB/s' }, { value: '1 MB/s' },
+      { value: '2 MB/s' }, { value: '5 MB/s' }, { value: '10 MB/s' }, { value: '20 MB/s' }
+    ];
+  }
+
+  private panSpeedIndex(): number {
+    const limits: number[] = [0, 256, 512, 1024, 2048, 5120, 10240, 20480];
+    for (let i = 0; i < limits.length; i++) {
+      if (limits[i] === this.panSettings.speedLimitKB) {
+        return i;
+      }
+    }
+    return 0;
+  }
+
+  private panSpeedLabel(): string {
+    const labels: string[] = ['不限速', '256 KB/s', '512 KB/s', '1 MB/s', '2 MB/s', '5 MB/s', '10 MB/s', '20 MB/s'];
+    return labels[this.panSpeedIndex()];
+  }
+
+  private async panChangeSpeed(index: number): Promise<void> {
+    const limits: number[] = [0, 256, 512, 1024, 2048, 5120, 10240, 20480];
+    if (index < 0 || index >= limits.length) {
+      return;
+    }
+    const prev = this.panSettings;
+    const next: PanSettings = {
+      downloadDir: prev.downloadDir, maxConcurrent: prev.maxConcurrent, connsPerTask: prev.connsPerTask,
+      speedLimitKB: limits[index], maxAutoRetries: prev.maxAutoRetries, proxy: prev.proxy,
+      clipboardWatch: prev.clipboardWatch, closeAction: prev.closeAction, theme: prev.theme
+    };
+    try {
+      await this.pan.saveSettings(next);
+      this.panSettings = this.pan.settings;
+      this.panNotice = '已保存网盘/种子限速：' + this.panSpeedLabel();
+    } catch (e) {
+      const err = e as Error;
+      this.panError = '保存限速失败：' + (err.message ?? String(e));
+    }
   }
 
   private async panEnsureStarted(): Promise<boolean> {
@@ -852,6 +1018,7 @@ struct Index {
       this.panDownloadNote = res.downloadNote ?? '';
       this.panEntries = res.entries ?? [];
       this.panSelectedIds = [];
+      this.panResetTree();
       const root: PanCrumb = { id: '', name: '根目录' };
       this.panCrumbs = [root];
       this.panNotice = this.panEntries.length > 0 ? ('共 ' + this.panEntries.length.toString() + ' 项') : '分享内没有文件';
@@ -893,6 +1060,7 @@ struct Index {
       const entries: PanEntry[] = await this.pan.listDir(this.panSessionId, dirId);
       this.panEntries = entries ?? [];
       this.panSelectedIds = [];
+      this.panResetTree();
       return true;
     } catch (e) {
       const err = e as Error;
@@ -969,6 +1137,67 @@ struct Index {
     return out;
   }
 
+  private panResetTree(): void {
+    this.panChildrenMap.clear();
+    this.panExpanded = [];
+    this.panRebuildRows();
+  }
+
+  /** 展开状态变化后重建可见行（先序：目录后紧跟其展开的子项）。 */
+  private panRebuildRows(): void {
+    const rows: PanRow[] = [];
+    this.appendPanRows(rows, this.panEntries, 0, '');
+    this.panRows = rows;
+  }
+
+  private appendPanRows(out: PanRow[], entries: PanEntry[], depth: number, parentId: string): void {
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      out.push({ entry: e, depth: depth, parentId: parentId });
+      if (e.isDir && this.panExpanded.indexOf(e.id) >= 0 && depth < 8) {
+        const children = this.panChildrenMap.get(e.id);
+        if (children !== undefined) {
+          this.appendPanRows(out, children, depth + 1, e.id);
+        }
+      }
+    }
+  }
+
+  private isPanExpanded(id: string): boolean {
+    return this.panExpanded.indexOf(id) >= 0;
+  }
+
+  private async panToggleExpand(entry: PanEntry): Promise<void> {
+    if (!entry.isDir || this.panLoading || this.panSessionId.length === 0) {
+      return;
+    }
+    const expanded = this.panExpanded.slice();
+    const at = expanded.indexOf(entry.id);
+    if (at >= 0) {
+      expanded.splice(at, 1);
+      this.panExpanded = expanded;
+      this.panRebuildRows();
+      return;
+    }
+    if (!this.panChildrenMap.has(entry.id)) {
+      this.panLoading = true;
+      this.panError = '';
+      try {
+        const children: PanEntry[] = await this.pan.listDir(this.panSessionId, entry.id);
+        this.panChildrenMap.set(entry.id, children ?? []);
+      } catch (e) {
+        const err = e as Error;
+        this.panError = '读取子目录失败：' + (err.message ?? String(e));
+        return;
+      } finally {
+        this.panLoading = false;
+      }
+    }
+    expanded.push(entry.id);
+    this.panExpanded = expanded;
+    this.panRebuildRows();
+  }
+
   private isPanEntrySelected(id: string): boolean {
     return this.panSelectedIds.indexOf(id) >= 0;
   }
@@ -985,19 +1214,48 @@ struct Index {
   }
 
   private panSelectAll(): void {
-    if (this.panEntries.length > 0 && this.panSelectedIds.length === this.panEntries.length) {
+    if (this.panRows.length > 0 && this.panSelectedIds.length === this.panRows.length) {
       this.panSelectedIds = [];
       return;
     }
     const ids: string[] = [];
-    for (let i = 0; i < this.panEntries.length; i++) {
-      ids.push(this.panEntries[i].id);
+    for (let i = 0; i < this.panRows.length; i++) {
+      ids.push(this.panRows[i].entry.id);
     }
     this.panSelectedIds = ids;
   }
 
   private panSelectedCountLabel(): string {
     return '下载选中（' + this.panSelectedIds.length.toString() + '）';
+  }
+
+  private panRowsSummary(): string {
+    let total = 0;
+    let selected = 0;
+    let selectedCount = 0;
+    let hasFolder = false;
+    for (let i = 0; i < this.panRows.length; i++) {
+      const e = this.panRows[i].entry;
+      if (e.isDir) {
+        if (this.panSelectedIds.indexOf(e.id) >= 0) {
+          selectedCount++;
+          hasFolder = true;
+        }
+      } else {
+        if (e.size > 0) {
+          total += e.size;
+        }
+        if (this.panSelectedIds.indexOf(e.id) >= 0) {
+          selectedCount++;
+          if (e.size > 0) {
+            selected += e.size;
+          }
+        }
+      }
+    }
+    return '共 ' + this.panRows.length.toString() + ' 项 · 文件合计 ' + this.formatSize(total) +
+      ' · 已选 ' + selectedCount.toString() + (selectedCount > 0 ? ' 项' : '') +
+      (selectedCount > 0 ? (' / ' + this.formatSize(selected) + (hasFolder ? '（含文件夹，大小以下载为准）' : '')) : '');
   }
 
   private async panAddSelected(): Promise<void> {
@@ -1009,9 +1267,9 @@ struct Index {
       return;
     }
     const entries: PanEntry[] = [];
-    for (let i = 0; i < this.panEntries.length; i++) {
-      if (this.panSelectedIds.indexOf(this.panEntries[i].id) >= 0) {
-        entries.push(this.panEntries[i]);
+    for (let i = 0; i < this.panRows.length; i++) {
+      if (this.panSelectedIds.indexOf(this.panRows[i].entry.id) >= 0) {
+        entries.push(this.panRows[i].entry);
       }
     }
     if (entries.length === 0) {
@@ -1299,6 +1557,7 @@ struct Index {
 
   private clearPanQr(): void {
     this.stopPanQrTimer();
+    this.closePanWebOnly();
     this.panQrProvider = '';
     this.panQrId = '';
     this.panQrImage = '';
@@ -1323,6 +1582,16 @@ struct Index {
       return;
     }
     this.clearPanQr();
+    if (a.provider === 'uc') {
+      // 原版 UC 网页登录：仅允许 drive.uc.cn，读取登录后的 __pus/__puus Cookie 交给引擎
+      this.openWebLogin('uc', a.providerName, 'https://drive.uc.cn/', 'uc');
+      return;
+    }
+    if (a.provider === 'xunlei') {
+      // 原版迅雷网页登录：在 ArkWeb 内打开官网，登录后把随机 profile 标识作为 token 交给引擎
+      this.openWebLogin('xunlei', a.providerName, 'https://pan.xunlei.com/', 'xunlei');
+      return;
+    }
     this.panLoginMsg = '正在获取 ' + a.providerName + ' 登录二维码…';
     try {
       const view: PanQRView = await this.pan.startQR(a.provider);
@@ -1334,9 +1603,15 @@ struct Index {
       this.panQrLink = qrLink;
       this.panQrState = '等待扫码';
       this.panLoginMsg = '';
-      if (qrLink.length > 0) {
+      const authUrl = qrLink.length > 0 ? qrLink : (view.link2 ?? '');
+      if (authUrl.length > 0) {
         // PikPak 等需要在浏览器打开链接完成授权，链接由原版引擎给出
-        this.panNotice = '请在浏览器打开授权链接，完成后回到此页';
+        if (a.provider === 'pikpak' && authUrl.length > 0) {
+          this.openWebLogin('pikpak', a.providerName, authUrl, 'pikpak');
+          this.panNotice = '请在授权页面完成登录，完成后会自动返回';
+        } else {
+          this.panNotice = '请在浏览器打开授权链接，完成后回到此页';
+        }
       }
       if (this.panQrId.length > 0) {
         this.panQrTimer = setInterval(() => {
@@ -1407,6 +1682,505 @@ struct Index {
     } catch (e) {
       const err = e as Error;
       this.panLoginMsg = '退出登录失败：' + (err.message ?? String(e));
+    }
+  }
+
+  // ───────────── 统一网页登录（UC / 迅雷 / PikPak 授权）与验证码 ─────────────
+
+  private stopLoginPoll(): void {
+    if (this.loginPollTimer >= 0) {
+      clearInterval(this.loginPollTimer);
+      this.loginPollTimer = -1;
+    }
+  }
+
+  private closePanWebOnly(): void {
+    this.stopLoginPoll();
+    this.panWebOpen = false;
+    this.panWebUrl = '';
+    this.panWebKind = '';
+    this.panWebMsg = '';
+  }
+
+  private closePanWeb(): void {
+    this.clearPanQr();
+    this.panLoginMsg = '已关闭登录页面';
+  }
+
+  private openWebLogin(provider: string, providerName: string, url: string, kind: string): void {
+    this.clearPanQr();
+    this.loginPollAttempts = 0;
+    this.panQrProvider = provider;
+    this.panQrId = 'web';
+    this.panWebKind = kind;
+    this.panWebUrl = url;
+    this.panWebMsg = '';
+    this.panWebOpen = true;
+    this.panLoginMsg = kind === 'pikpak' ? '请在授权页面完成登录' :
+      ('请在页面内完成 ' + providerName + ' 登录');
+    if (kind === 'uc' || kind === 'xunlei') {
+      this.loginPollTimer = setInterval(() => {
+        this.pollWebLogin();
+      }, 1000);
+    }
+  }
+
+  private async pollWebLogin(): Promise<void> {
+    if (!this.panWebOpen) {
+      this.stopLoginPoll();
+      return;
+    }
+    if (this.panWebKind === 'uc') {
+      let raw = '';
+      try {
+        raw = webview.WebCookieManager.fetchCookieSync('https://pc-api.uc.cn/1/clouddrive/member', false);
+      } catch (e) {
+        return;
+      }
+      const token = this.ucLoginCookie(raw);
+      if (token.length === 0) {
+        return;
+      }
+      this.stopLoginPoll();
+      await this.finishWebLogin('uc', token);
+      return;
+    }
+    if (this.panWebKind === 'xunlei') {
+      if (this.loginPollBusy) {
+        return;
+      }
+      this.loginPollBusy = true;
+      try {
+        const res = await this.loginWeb.runJavaScriptExt(
+          "(function(){try{return location.origin === 'https://pan.xunlei.com' && !!window.$nuxt?.$store?.getters['users/isLogin'];}catch(e){return false;}})()"
+        );
+        let logged = false;
+        if (res.getType() === webview.JsMessageType.BOOLEAN) {
+          logged = res.getBoolean();
+        }
+        if (!logged || !this.panWebOpen || this.panWebKind !== 'xunlei') {
+          return;
+        }
+        this.stopLoginPoll();
+        try {
+          await webview.WebCookieManager.saveCookieAsync();
+        } catch (e) {
+        }
+        const random = cryptoFramework.createRandom();
+        const generated = random.generateRandomSync(16);
+        const bytes = new Uint8Array(generated.data);
+        let profileId = '';
+        const digits = '0123456789abcdef';
+        for (let i = 0; i < bytes.length; i++) {
+          profileId += digits.charAt((bytes[i] >> 4) & 0x0f) + digits.charAt(bytes[i] & 0x0f);
+        }
+        await this.finishWebLogin('xunlei', profileId);
+      } catch (e) {
+        // 页面跳转期间脚本执行失败，下一轮继续
+      } finally {
+        this.loginPollBusy = false;
+      }
+    }
+  }
+
+  private async finishWebLogin(provider: string, token: string): Promise<void> {
+    if (!this.panWebOpen) {
+      return;
+    }
+    this.panWebMsg = '正在校验登录状态…';
+    try {
+      await this.pan.loginToken(provider, token);
+      this.panAccounts = this.pan.accounts.slice();
+      this.clearPanQr();
+      this.panLoginMsg = '登录成功，账号状态已刷新';
+      this.panNotice = this.panLoginMsg;
+      this.panWebMsg = '';
+    } catch (e) {
+      const err = e as Error;
+      this.panWebMsg = '登录校验失败：' + (err.message ?? String(e));
+      if (provider === 'uc' || provider === 'xunlei') {
+        // 可能登录尚未完全落盘，继续轮询几次
+        this.loginPollAttempts++;
+        if (this.loginPollTimer < 0 && this.panWebOpen && this.loginPollAttempts < 3) {
+          this.loginPollTimer = setInterval(() => {
+            this.pollWebLogin();
+          }, 1500);
+        }
+      }
+    }
+  }
+
+  /** 与 Android UcLoginActivity.ucLoginCookie 相同的校验规则。 */
+  private ucLoginCookie(raw: string): string {
+    if (raw.length === 0) {
+      return '';
+    }
+    let pus = '';
+    let puus = '';
+    const parts = raw.split(';');
+    for (let i = 0; i < parts.length; i++) {
+      const seg = parts[i].trim();
+      const eq = seg.indexOf('=');
+      if (eq <= 0) {
+        continue;
+      }
+      const name = seg.substring(0, eq).trim();
+      const value = seg.substring(eq + 1).trim();
+      if (name !== '__pus' && name !== '__puus') {
+        continue;
+      }
+      if (value.length === 0 || value.length > 4096) {
+        return '';
+      }
+      for (let j = 0; j < value.length; j++) {
+        const code = value.charCodeAt(j);
+        if (code < 33 || code > 126 || value.charAt(j) === '"' || value.charAt(j) === '\\' ||
+          value.charAt(j) === ',') {
+          return '';
+        }
+      }
+      if (name === '__pus') {
+        if (pus.length > 0 && pus !== value) {
+          return '';
+        }
+        pus = value;
+      } else {
+        if (puus.length > 0 && puus !== value) {
+          return '';
+        }
+        puus = value;
+      }
+    }
+    if (pus.length === 0) {
+      return '';
+    }
+    return '__pus=' + pus + (puus.length > 0 ? '; __puus=' + puus : '');
+  }
+
+  private async submitPanCaptcha(c: PanCaptchaItem): Promise<void> {
+    if (this.panCaptchaBusy) {
+      return;
+    }
+    const code = this.panCaptchaCode.trim();
+    this.panCaptchaBusy = true;
+    try {
+      if (code.length === 0) {
+        await this.pan.cancelCaptcha(c.id);
+      } else {
+        await this.pan.submitCaptcha(c.id, code);
+      }
+      this.panCaptchaCode = '';
+      await this.pan.reloadPendingCaptchas();
+    } catch (e) {
+      const err = e as Error;
+      this.panError = '提交验证码失败：' + (err.message ?? String(e));
+    } finally {
+      this.panCaptchaBusy = false;
+      this.panCaptchas = this.pan.captchas.slice();
+    }
+  }
+
+  private async refreshPanCaptcha(c: PanCaptchaItem): Promise<void> {
+    if (this.panCaptchaBusy) {
+      return;
+    }
+    this.panCaptchaBusy = true;
+    try {
+      await this.pan.refreshCaptcha(c.id);
+      this.panCaptchaCode = '';
+    } catch (e) {
+      // 这张已作废时重新拉取
+      await this.pan.reloadPendingCaptchas();
+    } finally {
+      this.panCaptchaBusy = false;
+      this.panCaptchas = this.pan.captchas.slice();
+    }
+  }
+
+  // ───────────── 原版迅雷网页请求（xunleiWeb 事件）：隐藏 ArkWeb 执行官网脚本 ─────────────
+
+  private stopXunleiTimers(): void {
+    if (this.xunleiResultTimer >= 0) {
+      clearInterval(this.xunleiResultTimer);
+      this.xunleiResultTimer = -1;
+    }
+    if (this.xunleiTimeoutTimer >= 0) {
+      clearTimeout(this.xunleiTimeoutTimer);
+      this.xunleiTimeoutTimer = -1;
+    }
+  }
+
+  private handleXunleiWeb(req: PanXunleiWeb): void {
+    if (req.op === 'cancel') {
+      if (this.xunleiPending !== null && this.xunleiPending.id === req.id) {
+        this.stopXunleiTimers();
+        this.xunleiPending = null;
+        this.xunleiBusy = false;
+        this.xunleiInjected = false;
+        this.processXunleiQueue();
+      }
+      return;
+    }
+    if (req.op === 'forget') {
+      // ArkWeb 只有全局 Cookie 罐：退出迅雷账号时清除网页登录态
+      try {
+        webview.WebCookieManager.clearAllCookiesSync(false);
+        webview.WebCookieManager.saveCookieAsync().catch(() => {});
+      } catch (e) {
+      }
+      const ok: XunleiSimpleResult = { status: 'OK' };
+      this.pan.xunleiWebReply(req.id, ok);
+      return;
+    }
+    this.xunleiQueue.push(req);
+    this.processXunleiQueue();
+  }
+
+  private processXunleiQueue(): void {
+    if (this.xunleiBusy || !this.xunleiWebAttached || this.xunleiQueue.length === 0) {
+      return;
+    }
+    const req = this.xunleiQueue.shift() as PanXunleiWeb;
+    this.xunleiPending = req;
+    this.xunleiInjected = false;
+    this.xunleiBusy = true;
+    this.xunleiPayload = this.xunleiPayloadJson(req);
+    this.xunleiStartedAt = Date.now();
+    this.stopXunleiTimers();
+    this.xunleiTimeoutTimer = setTimeout(() => {
+      if (this.xunleiPending !== null && this.xunleiPending.id === req.id) {
+        this.finishXunleiRequest({ error: 'timeout' });
+      }
+    }, 58000);
+    let target = 'https://pan.xunlei.com/';
+    if ((req.op === 'list' || req.op === 'link' || req.op === 'stage') &&
+      req.shareId !== undefined && req.shareId.length > 0) {
+      target = 'https://pan.xunlei.com/s/' + req.shareId;
+    }
+    try {
+      this.xunleiWeb.loadUrl(target);
+    } catch (e) {
+      this.finishXunleiRequest({ error: 'browser' });
+    }
+  }
+
+  private xunleiPayloadJson(req: PanXunleiWeb): string {
+    const parts: string[] = [];
+    const add = (key: string, value: string | undefined): void => {
+      if (value !== undefined && value.length > 0) {
+        parts.push(JSON.stringify(key) + ':' + JSON.stringify(value));
+      }
+    };
+    add('op', req.op);
+    add('owner', req.owner);
+    add('shareId', req.shareId);
+    add('pass', req.pass);
+    add('folder', req.folder);
+    add('page', req.page);
+    add('fileId', req.fileId);
+    add('name', req.name);
+    add('bytes', req.bytes);
+    add('digest', req.digest);
+    add('dir', req.dir);
+    add('backup', req.backup);
+    add('infoHash', req.infoHash);
+    add('taskId', req.taskId);
+    add('path', req.path);
+    return '{' + parts.join(',') + '}';
+  }
+
+  private async onXunleiPageEnd(url: string): Promise<void> {
+    if (this.xunleiPending === null || this.xunleiInjected) {
+      return;
+    }
+    if (url.indexOf('https://pan.xunlei.com') !== 0) {
+      return;
+    }
+    this.xunleiInjected = true;
+    const req = this.xunleiPending;
+    try {
+      if (this.xunleiScript.length === 0) {
+        const data = getContext(this).resourceManager.getRawFileContentSync('xunlei_web.js');
+        this.xunleiScript = util.TextDecoder.create('utf-8').decodeToString(data);
+      }
+      await this.xunleiWeb.runJavaScriptExt("window.__vdXunleiResult = '';");
+      await this.xunleiWeb.runJavaScriptExt(this.xunleiScript);
+      if (this.xunleiPending === null || this.xunleiPending.id !== req.id) {
+        return;
+      }
+      const payload = this.xunleiPayload;
+      const call = "(function(){try{var __r = readXunlei(" + payload + ");" +
+        "Promise.resolve(__r).then(function(v){window.__vdXunleiResult = JSON.stringify(v);})" +
+        ".catch(function(){window.__vdXunleiResult = JSON.stringify({error:'network'});});}" +
+        "catch(e){window.__vdXunleiResult = JSON.stringify({error:'network'});}})()";
+      await this.xunleiWeb.runJavaScriptExt(call);
+      this.pollXunleiResult();
+    } catch (e) {
+      this.finishXunleiRequest({ error: 'browser' });
+    }
+  }
+
+  private pollXunleiResult(): void {
+    if (this.xunleiResultTimer >= 0) {
+      clearInterval(this.xunleiResultTimer);
+    }
+    const req = this.xunleiPending;
+    if (req === null) {
+      return;
+    }
+    this.xunleiResultTimer = setInterval(() => {
+      this.readXunleiResultDelayed(req.id);
+    }, 150);
+  }
+
+  private async readXunleiResultDelayed(reqId: string): Promise<void> {
+    const pend = this.xunleiPending;
+    if (pend === null || pend.id !== reqId) {
+      return;
+    }
+    if (Date.now() - this.xunleiStartedAt > 58000) {
+      this.finishXunleiRequest({ error: 'timeout' });
+      return;
+    }
+    try {
+      const res = await this.xunleiWeb.runJavaScriptExt("window.__vdXunleiResult || ''");
+      if (res.getType() !== webview.JsMessageType.STRING) {
+        return;
+      }
+      const text = res.getString();
+      if (text.length === 0 || this.xunleiPending === null || this.xunleiPending.id !== reqId) {
+        return;
+      }
+      if (text.indexOf('Not support type') === 0) {
+        return;
+      }
+      const parsed = JSON.parse(text) as XunleiSimpleResult;
+      this.finishXunleiRequest(parsed);
+    } catch (e) {
+      // 页面跳转中执行失败：继续等待或由超时收口
+    }
+  }
+
+  private finishXunleiRequest(result: XunleiSimpleResult): void {
+    const req = this.xunleiPending;
+    if (req === null) {
+      return;
+    }
+    this.stopXunleiTimers();
+    this.xunleiPending = null;
+    this.xunleiBusy = false;
+    this.xunleiInjected = false;
+    this.pan.xunleiWebReply(req.id, result);
+    this.processXunleiQueue();
+  }
+
+  private onXunleiWebError(): void {
+    if (this.xunleiPending !== null && !this.xunleiInjected) {
+      this.finishXunleiRequest({ error: 'network' });
+    }
+  }
+
+  // ───────────── 本地 .torrent 选择与导入 ─────────────
+
+  private async pickTorrentFile(): Promise<void> {
+    if (this.panLoading || this.panAdding) {
+      return;
+    }
+    try {
+      const opts = new picker.DocumentSelectOptions();
+      opts.maxSelectNumber = 1;
+      opts.fileSuffixFilters = ['种子文件 (.torrent)|.torrent'];
+      const uris = await new picker.DocumentViewPicker(getContext(this)).select(opts);
+      if (!uris || uris.length === 0) {
+        return;
+      }
+      const ok = await this.panEnsureStarted();
+      if (!ok) {
+        return;
+      }
+      const src = fs.openSync(uris[0], fs.OpenMode.READ_ONLY);
+      try {
+        const stat = fs.statSync(src.fd);
+        if (stat.size <= 0) {
+          this.panError = '所选种子文件为空';
+          return;
+        }
+        if (stat.size > 32 * 1024 * 1024) {
+          this.panError = '种子文件不能超过 32 MiB';
+          return;
+        }
+        const dir = this.filesDirPath + '/torrents';
+        if (!fs.accessSync(dir)) {
+          fs.mkdirSync(dir, true);
+        }
+        const dest = dir + '/import-' + Date.now().toString() + '.torrent';
+        fs.copyFileSync(src.fd, dest);
+        await this.handleGoInput(dest);
+      } finally {
+        fs.closeSync(src);
+      }
+    } catch (e) {
+      const err = e as Error;
+      this.panError = '读取本地种子失败：' + (err.message ?? String(e));
+      this.panNotice = this.panError;
+    }
+  }
+
+  /** 网页登录只允许停留在对应平台的正常域名内，防止在 ArkWeb 中跳转到无关站点。 */
+  private isWebHostAllowed(url: string, kind: string): boolean {
+    if (url.length === 0 || url.indexOf('about:') === 0 || url.indexOf('data:') === 0 ||
+      url.indexOf('blob:') === 0) {
+      return true;
+    }
+    if (url.indexOf('https://') !== 0 && url.indexOf('http://') !== 0) {
+      return false;
+    }
+    const rest = url.substring(url.indexOf('://') + 3);
+    let host = rest;
+    const slash = rest.indexOf('/');
+    if (slash >= 0) {
+      host = rest.substring(0, slash);
+    }
+    const colon = host.indexOf(':');
+    if (colon >= 0) {
+      host = host.substring(0, colon);
+    }
+    host = host.toLowerCase();
+    if (kind === 'uc') {
+      return host === 'uc.cn' || host.endsWith('.uc.cn');
+    }
+    if (kind === 'xunlei') {
+      return host === 'xunlei.com' || host.endsWith('.xunlei.com') ||
+        host === 'xunlei.cn' || host.endsWith('.xunlei.cn');
+    }
+    return true;
+  }
+
+  private openPanTokenFallback(a: PanAccount): void {
+    this.panTokenProvider = a.provider;
+    this.panTokenProviderName = a.providerName;
+    this.panTokenInput = '';
+    this.panTokenMsg = '从浏览器登录后的 Cookie / 凭证中复制，仅保存在本机账号库';
+    this.panTokenOpen = true;
+  }
+
+  private async submitPanToken(): Promise<void> {
+    const token = this.panTokenInput.trim();
+    if (token.length === 0) {
+      this.panTokenMsg = '请粘贴登录凭证';
+      return;
+    }
+    this.panTokenMsg = '正在校验凭证…';
+    try {
+      await this.pan.loginToken(this.panTokenProvider, token);
+      this.panAccounts = this.pan.accounts.slice();
+      this.panTokenOpen = false;
+      this.panTokenInput = '';
+      this.panLoginMsg = '登录成功，账号状态已刷新';
+      this.panNotice = this.panLoginMsg;
+    } catch (e) {
+      const err = e as Error;
+      this.panTokenMsg = '凭证无效或已过期：' + (err.message ?? String(e));
     }
   }
   private pasteAndParse(): void {
@@ -3218,6 +3992,22 @@ struct Index {
             .fontColor(this.panReady ? $r('app.color.ds_success') : $r('app.color.ds_text_secondary'))
         }
         .width('100%')
+        if (this.panReady) {
+          Row({ space: 8 }) {
+            Text('下载限速（网盘/种子共用）')
+              .fontSize(12)
+              .fontColor($r('app.color.ds_text_secondary'))
+              .layoutWeight(1)
+            Select(this.panSpeedOptions())
+              .selected(this.panSpeedIndex())
+              .value(this.panSpeedLabel())
+              .font({ size: 12 })
+              .onSelect((index: number) => {
+                this.panChangeSpeed(index);
+              })
+          }
+          .width('100%')
+        }
         if (!this.panReady && !this.panStarting) {
           Button('启用网盘引擎')
             .height(34)
@@ -3289,6 +4079,31 @@ struct Index {
             })
         }
         .width('100%')
+        Row({ space: 8 }) {
+          Button('选择本地 .torrent 种子')
+            .height(36)
+            .fontSize(12)
+            .layoutWeight(1)
+            .backgroundColor($r('app.color.ds_selected_bg'))
+            .fontColor($r('app.color.ds_primary_text'))
+            .enabled(!this.panLoading && !this.panAdding)
+            .onClick(() => {
+              this.pickTorrentFile();
+            })
+          Button('打开磁力任务')
+            .height(36)
+            .fontSize(12)
+            .backgroundColor($r('app.color.ds_chip_bg'))
+            .fontColor($r('app.color.ds_text_secondary'))
+            .onClick(() => {
+              this.panDetectFromInput();
+            })
+        }
+        .width('100%')
+        Text('本地种子通过系统文件选择器读取后交给原版 Go BT 引擎解析，可勾选文件后加入统一下载任务。')
+          .fontSize(10)
+          .fontColor($r('app.color.ds_text_muted'))
+          .width('100%')
         if (this.panDetected.length > 1) {
           ForEach(this.panDetected, (link: PanShareLink) => {
             Row({ space: 8 }) {
@@ -3409,7 +4224,7 @@ struct Index {
               .onClick(() => {
                 this.panGoParent();
               })
-            Button(this.panEntries.length > 0 && this.panSelectedIds.length === this.panEntries.length ? '取消全选' : '全选')
+            Button(this.panRows.length > 0 && this.panSelectedIds.length === this.panRows.length ? '取消全选' : '全选')
               .height(32)
               .fontSize(11)
               .backgroundColor($r('app.color.ds_chip_bg'))
@@ -3433,49 +4248,57 @@ struct Index {
               .fontColor($r('app.color.ds_primary_text'))
               .width('100%')
           }
-          if (!this.panLoading && this.panEntries.length === 0) {
+          if (!this.panLoading && this.panRows.length === 0) {
             Text('当前目录为空')
               .fontSize(12)
               .fontColor($r('app.color.ds_text_muted'))
               .width('100%')
               .padding({ top: 12, bottom: 12 })
           }
-          ForEach(this.panEntries, (entry: PanEntry) => {
+          if (this.panRows.length > 0) {
+            Text(this.panRowsSummary())
+              .fontSize(11)
+              .fontColor($r('app.color.ds_text_secondary'))
+              .width('100%')
+          }
+          ForEach(this.panRows, (row: PanRow) => {
             Row({ space: 8 }) {
-              Text(this.isPanEntrySelected(entry.id) ? '☑' : '☐')
+              Text(this.isPanEntrySelected(row.entry.id) ? '☑' : '☐')
                 .fontSize(20)
-                .fontColor(this.isPanEntrySelected(entry.id) ? $r('app.color.ds_primary') : $r('app.color.ds_text_muted'))
+                .fontColor(this.isPanEntrySelected(row.entry.id) ? $r('app.color.ds_primary') : $r('app.color.ds_text_muted'))
                 .padding(4)
                 .onClick(() => {
-                  this.togglePanEntry(entry.id);
+                  this.togglePanEntry(row.entry.id);
                 })
               Column({ space: 2 }) {
-                Text((entry.isDir ? '📁 ' : '📄 ') + entry.name)
+                Text((row.entry.isDir ? (this.isPanExpanded(row.entry.id) ? '▾ ' : '▸ ') : '') +
+                  (row.entry.isDir ? '📁 ' : '📄 ') + row.entry.name)
                   .fontSize(13)
                   .fontColor($r('app.color.ds_text_primary'))
                   .width('100%')
                   .maxLines(2)
-                Text(entry.isDir ? '文件夹' : this.formatSize(entry.size))
+                Text(row.entry.isDir ? ('文件夹 · 点击展开/收起') : this.formatSize(row.entry.size))
                   .fontSize(11)
                   .fontColor($r('app.color.ds_text_muted'))
                   .width('100%')
               }
+              .padding({ left: row.depth * 14 })
               .layoutWeight(1)
               .onClick(() => {
-                if (entry.isDir) {
-                  this.panEnterEntry(entry);
+                if (row.entry.isDir) {
+                  this.panToggleExpand(row.entry);
                 } else {
-                  this.togglePanEntry(entry.id);
+                  this.togglePanEntry(row.entry.id);
                 }
               })
-              if (entry.isDir) {
+              if (row.entry.isDir) {
                 Button('进入')
                   .height(30)
                   .fontSize(11)
                   .backgroundColor($r('app.color.ds_selected_bg'))
                   .fontColor($r('app.color.ds_primary_text'))
                   .onClick(() => {
-                    this.panEnterEntry(entry);
+                    this.panEnterEntry(row.entry);
                   })
               }
             }
@@ -3483,7 +4306,7 @@ struct Index {
             .padding(8)
             .borderRadius(8)
             .backgroundColor($r('app.color.ds_page_bg'))
-          }, (entry: PanEntry) => this.panSessionId + entry.id)
+          }, (row: PanRow) => this.panSessionId + row.entry.id + row.depth + (this.isPanExpanded(row.entry.id) ? '1' : '0') + (this.isPanEntrySelected(row.entry.id) ? '1' : '0'))
           Button(this.panAdding ? '正在加入下载任务…' : this.panSelectedCountLabel())
             .height(40)
             .fontSize(13)
@@ -3511,6 +4334,67 @@ struct Index {
       }
 
       Column({ space: 8 }) {
+        if (this.panCaptchas.length > 0) {
+          Column({ space: 6 }) {
+            Text('需要完成平台验证')
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.ds_warning_text'))
+              .width('100%')
+            ForEach(this.panCaptchas, (c: PanCaptchaItem) => {
+              Column({ space: 6 }) {
+                Text((c.provider ?? '网盘') + ' · ' + ((c.prompt ?? '').length > 0 ? (c.prompt ?? '') : '请输入验证码'))
+                  .fontSize(12)
+                  .fontColor($r('app.color.ds_text_primary'))
+                  .width('100%')
+                if ((c.image ?? '').length > 0) {
+                  Image(c.image ?? '')
+                    .width(180)
+                    .height(64)
+                    .objectFit(ImageFit.Contain)
+                }
+                Row({ space: 6 }) {
+                  TextInput({ text: this.panCaptchaCode, placeholder: '验证码' })
+                    .height(38)
+                    .fontSize(12)
+                    .layoutWeight(1)
+                    .backgroundColor($r('app.color.ds_input_bg'))
+                    .fontColor($r('app.color.ds_text_primary'))
+                    .onChange((value: string) => {
+                      this.panCaptchaCode = value;
+                    })
+                  Button('提交')
+                    .height(38)
+                    .fontSize(11)
+                    .backgroundColor($r('app.color.ds_button'))
+                    .fontColor($r('app.color.ds_on_primary'))
+                    .enabled(!this.panCaptchaBusy)
+                    .onClick(() => {
+                      this.submitPanCaptcha(c);
+                    })
+                  Button('换一张')
+                    .height(38)
+                    .fontSize(11)
+                    .backgroundColor($r('app.color.ds_chip_bg'))
+                    .fontColor($r('app.color.ds_text_secondary'))
+                    .enabled(!this.panCaptchaBusy)
+                    .onClick(() => {
+                      this.refreshPanCaptcha(c);
+                    })
+                }
+                .width('100%')
+              }
+              .width('100%')
+              .padding(8)
+              .borderRadius(8)
+              .backgroundColor($r('app.color.ds_page_bg'))
+            }, (c: PanCaptchaItem) => c.id + (c.image ?? '').length)
+          }
+          .width('100%')
+          .padding(10)
+          .borderRadius(10)
+          .backgroundColor($r('app.color.ds_card_bg'))
+        }
         Row({ space: 8 }) {
           Text('账号与登录')
             .fontSize(14)
@@ -3584,6 +4468,16 @@ struct Index {
               }
             }
             .width('100%')
+            if (a.canLogin) {
+              Button('已登录网页？手动粘贴凭证')
+                .height(28)
+                .fontSize(10)
+                .backgroundColor($r('app.color.ds_chip_bg'))
+                .fontColor($r('app.color.ds_text_secondary'))
+                .onClick(() => {
+                  this.openPanTokenFallback(a);
+                })
+            }
             if (this.panIsQrFor(a.provider)) {
               Text(this.panQrState.length > 0 ? this.panQrState : '等待扫码')
                 .fontSize(11)
@@ -4647,6 +5541,146 @@ struct Index {
         .padding({ left: 16, right: 16, top: 64, bottom: 16 })
         .backgroundColor($r('app.color.ds_page_bg'))
       }
+
+      if (this.panWebOpen) {
+        Column({ space: 8 }) {
+          Row({ space: 8 }) {
+            Column({ space: 2 }) {
+              Text(this.panWebKind === 'pikpak' ? 'PikPak 授权登录' :
+                (this.panWebKind === 'xunlei' ? '迅雷网页登录' : 'UC 网页登录'))
+                .fontSize(15)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.ds_text_primary'))
+                .width('100%')
+              Text(this.panWebUrl)
+                .fontSize(10)
+                .fontColor($r('app.color.ds_text_muted'))
+                .width('100%')
+                .maxLines(1)
+            }
+            .layoutWeight(1)
+            Button('关闭')
+              .height(32)
+              .fontSize(12)
+              .backgroundColor($r('app.color.ds_chip_bg'))
+              .fontColor($r('app.color.ds_text_secondary'))
+              .onClick(() => {
+                this.closePanWeb();
+              })
+          }
+          .width('100%')
+          if (this.panWebMsg.length > 0) {
+            Text(this.panWebMsg)
+              .fontSize(11)
+              .fontColor($r('app.color.ds_warning_text'))
+              .width('100%')
+          }
+          Web({ src: this.panWebUrl, controller: this.loginWeb })
+            .width('100%')
+            .layoutWeight(1)
+            .javaScriptAccess(true)
+            .domStorageAccess(true)
+            .fileAccess(false)
+            .onLoadIntercept((event) => {
+              const target = event.data.getRequestUrl();
+              if (!this.isWebHostAllowed(target, this.panWebKind)) {
+                this.panWebMsg = '已阻止跳转到非平台页面：' + target;
+                return true;
+              }
+              return false;
+            })
+            .onErrorReceive((event) => {
+              if (event.request.isMainFrame()) {
+                this.panWebMsg = '页面加载失败，请检查网络后重试';
+              }
+            })
+            .onPageEnd((event) => {
+              if (this.panWebKind !== 'pikpak' && this.isWebHostAllowed(event.url, this.panWebKind)) {
+                this.panWebMsg = '';
+              }
+            })
+        }
+        .width('100%')
+        .height('100%')
+        .padding({ left: 12, right: 12, top: 56, bottom: 12 })
+        .backgroundColor($r('app.color.ds_page_bg'))
+      }
+
+      if (this.panTokenOpen) {
+        Column({ space: 10 }) {
+          Text('手动粘贴 ' + this.panTokenProviderName + ' 登录凭证')
+            .fontSize(15)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.ds_text_primary'))
+            .width('100%')
+          Text(this.panTokenMsg)
+            .fontSize(11)
+            .fontColor($r('app.color.ds_text_secondary'))
+            .width('100%')
+          TextInput({ text: this.panTokenInput, placeholder: 'Cookie / 凭证' })
+            .height(44)
+            .fontSize(12)
+            .backgroundColor($r('app.color.ds_input_bg'))
+            .fontColor($r('app.color.ds_text_primary'))
+            .onChange((value: string) => {
+              this.panTokenInput = value;
+            })
+          Row({ space: 8 }) {
+            Button('取消')
+              .height(38)
+              .fontSize(12)
+              .layoutWeight(1)
+              .backgroundColor($r('app.color.ds_chip_bg'))
+              .fontColor($r('app.color.ds_text_secondary'))
+              .onClick(() => {
+                this.panTokenOpen = false;
+                this.panTokenInput = '';
+              })
+            Button('提交凭证')
+              .height(38)
+              .fontSize(12)
+              .layoutWeight(1)
+              .backgroundColor($r('app.color.ds_button'))
+              .fontColor($r('app.color.ds_on_primary'))
+              .onClick(() => {
+                this.submitPanToken();
+              })
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .padding(16)
+        .margin({ top: 120 })
+        .borderRadius(12)
+        .backgroundColor($r('app.color.ds_card_bg'))
+      }
+
+      // 常驻隐藏 ArkWeb：承载原版迅雷网页请求（xunleiWeb 事件），不参与页面展示
+      Column() {
+        Web({ src: 'about:blank', controller: this.xunleiWeb })
+          .width(1)
+          .height(1)
+          .opacity(0.01)
+          .javaScriptAccess(true)
+          .domStorageAccess(true)
+          .fileAccess(false)
+          .onControllerAttached(() => {
+            this.xunleiWebAttached = true;
+            this.processXunleiQueue();
+          })
+          .onPageEnd((event) => {
+            this.onXunleiPageEnd(event.url);
+          })
+          .onErrorReceive((event) => {
+            if (event.request.isMainFrame()) {
+              this.onXunleiWebError();
+            }
+          })
+      }
+      .width(1)
+      .height(1)
+      .opacity(0.01)
+      .hitTestBehavior(HitTestMode.None)
     }
     .width('100%')
     .height('100%')

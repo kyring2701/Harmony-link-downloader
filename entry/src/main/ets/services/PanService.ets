@@ -1,11 +1,15 @@
 import { common } from '@kit.AbilityKit';
 import { asset } from '@kit.AssetStoreKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
+import { fileIo as fs } from '@kit.CoreFileKit';
+import { BusinessError } from '@kit.BasicServicesKit';
 import {
   PanAccount, PanAddProgress, PanAddTasksResult, PanAddTasksParams, PanCleanupWarning,
   PanDetectParams, PanDetectResult, PanEntry, PanListDirParams, PanOpenResult,
   PanOpenShareParams, PanProgressData, PanProgressItem, PanQRPoll, PanQRView,
-  PanRemovalReport, PanSettings, PanShareLink, PanTaskView, PanTasksData
+  PanRemovalReport, PanSettings, PanShareLink, PanTaskView, PanTasksData,
+  PanXunleiWeb, PanLoginTokenParams, PanListTreeParams, PanXunleiReplyParams, PanCaptchaItem,
+  PanSaveSettingsParams
 } from '../models/PanModels';
 import { PanBridge } from './PanBridge';
 
@@ -69,7 +73,7 @@ export class PanService {
     maxAutoRetries: 0, proxy: '', clipboardWatch: false, closeAction: '', theme: ''
   };
   accounts: PanAccount[] = [];
-  captchas: Object[] = [];
+  captchas: PanCaptchaItem[] = [];
 
   onChanged: () => void = () => {};
   onReady: () => void = () => {};
@@ -77,6 +81,7 @@ export class PanService {
   onError: (message: string) => void = () => {};
   onTaskFinished: (task: PanTaskView) => void = () => {};
   onTaskRemoved: () => void = () => {};
+  onXunleiWeb: (req: PanXunleiWeb) => void = () => {};
 
   private tasks: Map<string, PanTaskView> = new Map<string, PanTaskView>();
   private progress: Map<string, PanProgressItem> = new Map<string, PanProgressItem>();
@@ -140,8 +145,13 @@ export class PanService {
       if (items !== undefined && items !== null) {
         for (let i = 0; i < items.length; i++) {
           const p = items[i];
-          this.progress.set(p.id, p);
           const t = this.tasks.get(p.id);
+          if (t === undefined || t.status === 'completed' || t.status === 'failed' ||
+            t.status === 'canceled' || t.status === 'cancelled') {
+            // 终态任务不接受迟到/压缩合并后的旧进度，防止界面回退成下载中
+            continue;
+          }
+          this.progress.set(p.id, p);
           if (t !== undefined) {
             t.downloaded = p.downloaded;
             if (p.size > 0) {
@@ -166,7 +176,7 @@ export class PanService {
     };
     b.onCaptcha = () => {
       this.call('pendingCaptchas', new Object(), 10000).then((res) => {
-        const arr = res as Object[];
+        const arr = res as PanCaptchaItem[];
         if (Array.isArray(arr)) {
           this.captchas = arr;
           this.onNotice('网盘需要验证码，请在网盘页面输入');
@@ -183,6 +193,9 @@ export class PanService {
     b.onFatal = (message: string) => {
       this.error = '网盘引擎异常：' + message;
       this.onError(this.error);
+    };
+    b.onXunleiWeb = (req: PanXunleiWeb) => {
+      this.onXunleiWeb(req);
     };
   }
 
@@ -223,7 +236,7 @@ export class PanService {
     this.error = '';
     this.dataDir = filesDir + '/pan-engine';
     this.downloadDir = defaultDownloadDir;
-    const keyHex = await this.loadOrCreateKey();
+    const keyHex = await this.loadOrCreateKey(filesDir);
     this.keyProtected = keyHex.length === 64;
     const err = this.bridge.initEngine(this.dataDir, this.downloadDir, appVersion, keyHex);
     if (err.length > 0) {
@@ -276,34 +289,142 @@ export class PanService {
     this.emitChanged();
   }
 
-  private async loadOrCreateKey(): Promise<string> {
+  private fileExists(path: string): boolean {
     try {
-      const alias = stringToBytes(PAN_KEY_ALIAS);
-      const query: asset.AssetMap = new Map<asset.Tag, asset.Value>();
-      query.set(asset.Tag.ALIAS, alias);
-      query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ALL);
-      const rows = await asset.query(query);
-      if (rows.length > 0) {
-        const secret = rows[0].get(asset.Tag.SECRET);
-        if (secret instanceof Uint8Array && secret.length === 32) {
-          return bytesToHex(secret);
+      return fs.accessSync(path);
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /** 读取原版 Go 沙箱 account.key（32 字节原始密钥，仅用于迁移，绝不输出内容）。 */
+  private readSandboxKey(path: string): string {
+    try {
+      const stat = fs.statSync(path);
+      if (stat.size !== 32) {
+        return 'bad';
+      }
+      const file = fs.openSync(path, fs.OpenMode.READ_ONLY);
+      try {
+        const buf = new ArrayBuffer(32);
+        const n = fs.readSync(file.fd, buf);
+        if (n !== 32) {
+          return 'bad';
         }
+        return bytesToHex(new Uint8Array(buf));
+      } finally {
+        fs.closeSync(file);
+      }
+    } catch (e) {
+      return '';
+    }
+  }
+
+  private async queryMasterKey(): Promise<Uint8Array | null> {
+    const alias = stringToBytes(PAN_KEY_ALIAS);
+    const query: asset.AssetMap = new Map<asset.Tag, asset.Value>();
+    query.set(asset.Tag.ALIAS, alias);
+    query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ALL);
+    const rows = await asset.query(query);
+    if (rows.length === 0) {
+      return null;
+    }
+    const secret = rows[0].get(asset.Tag.SECRET);
+    if (secret instanceof Uint8Array && secret.length === 32) {
+      return secret;
+    }
+    return new Uint8Array(0);
+  }
+
+  private async storeMasterKey(keyBytes: Uint8Array): Promise<void> {
+    const alias = stringToBytes(PAN_KEY_ALIAS);
+    const attrs: asset.AssetMap = new Map<asset.Tag, asset.Value>();
+    attrs.set(asset.Tag.ALIAS, alias);
+    attrs.set(asset.Tag.SECRET, keyBytes);
+    attrs.set(asset.Tag.ACCESSIBILITY, asset.Accessibility.DEVICE_POWERED_ON);
+    attrs.set(asset.Tag.AUTH_TYPE, asset.AuthType.NONE);
+    attrs.set(asset.Tag.SYNC_TYPE, asset.SyncType.NEVER);
+    await asset.add(attrs);
+  }
+
+  /**
+   * 账号主密钥来源必须稳定：
+   * - AssetStore 有可用密钥 → 使用；
+   * - 密钥不存在且无旧数据 → 生成并保存（系统密钥库不可用时才退回 Go 沙箱密钥）；
+   * - 已有沙箱 account.key → 采用该密钥并迁移进 AssetStore，保持旧账号可解密；
+   * - 密钥暂时不可访问/已损坏/已有账号但密钥缺失 → 报错停止，绝不生成不同密钥覆盖账号数据。
+   * 返回值 '' 表示由 Go 原版沙箱 account.key Protector 接管。
+   */
+  private async loadOrCreateKey(filesDir: string): Promise<string> {
+    const dataDir = filesDir + '/pan-engine';
+    const sandboxPath = dataDir + '/account.key';
+    const hasSandbox = this.fileExists(sandboxPath);
+    const hasAccounts = this.fileExists(dataDir + '/accounts.dat');
+    let rows: Uint8Array | null = null;
+    let queryFailed = false;
+    try {
+      rows = await this.queryMasterKey();
+    } catch (e) {
+      queryFailed = true;
+    }
+    if (!queryFailed) {
+      if (rows !== null) {
+        if (rows.length === 32) {
+          return bytesToHex(rows);
+        }
+        throw new Error('已保存的账号主密钥格式异常，已停止初始化以保护账号数据');
+      }
+      // 系统密钥库中确实不存在：优先接管旧沙箱密钥（迁移兼容）
+      if (hasSandbox) {
+        const legacy = this.readSandboxKey(sandboxPath);
+        if (legacy.length !== 64) {
+          throw new Error('本地账号密钥文件异常，已停止初始化以保护账号数据');
+        }
+        const legacyBytes = new Uint8Array(32);
+        for (let i = 0; i < 32; i++) {
+          legacyBytes[i] = parseInt(legacy.substring(i * 2, i * 2 + 2), 16);
+        }
+        try {
+          await this.storeMasterKey(legacyBytes);
+        } catch (e) {
+          // 迁移失败仍可继续用同一把旧密钥，不改变密钥来源
+        }
+        return legacy;
+      }
+      if (hasAccounts) {
+        throw new Error('找不到已保存的账号主密钥，已停止初始化以保护已有账号数据');
       }
       const random = cryptoFramework.createRandom();
       const generated = random.generateRandomSync(32);
       const keyBytes = new Uint8Array(generated.data);
-      const attrs: asset.AssetMap = new Map<asset.Tag, asset.Value>();
-      attrs.set(asset.Tag.ALIAS, alias);
-      attrs.set(asset.Tag.SECRET, keyBytes);
-      attrs.set(asset.Tag.ACCESSIBILITY, asset.Accessibility.DEVICE_POWERED_ON);
-      attrs.set(asset.Tag.AUTH_TYPE, asset.AuthType.NONE);
-      attrs.set(asset.Tag.SYNC_TYPE, asset.SyncType.NEVER);
-      await asset.add(attrs);
-      return bytesToHex(keyBytes);
-    } catch (e) {
-      // AssetStore 不可用时退回原版 Go 的沙箱 account.key Protector
+      try {
+        await this.storeMasterKey(keyBytes);
+        return bytesToHex(keyBytes);
+      } catch (e) {
+        const err = e as BusinessError;
+        if (err.code === 24000003) {
+          // 并发下已被创建：以已存储的密钥为准
+          const again = await this.queryMasterKey();
+          if (again !== null && again.length === 32) {
+            return bytesToHex(again);
+          }
+          throw new Error('账号主密钥写入冲突且无法读取，请重试');
+        }
+        if (hasAccounts) {
+          throw new Error('系统密钥库不可用，已停止初始化以保护已有账号数据');
+        }
+        return '';
+      }
+    }
+    // 查询失败：区分暂时不可访问与确实不存在（这里无法确认不存在，绝不新建）
+    if (hasSandbox) {
       return '';
     }
+    if (hasAccounts) {
+      throw new Error('暂时无法访问系统账号主密钥，已停止初始化以保护已有账号数据，请稍后重试');
+    }
+    // 首次初始化且无任何账号数据：允许原版沙箱密钥兜底（后续会迁移到 AssetStore）
+    return '';
   }
 
   /** 拉取原版事件并处理超时/回复。由 Index 定时器与等待循环调用。 */
@@ -335,6 +456,12 @@ export class PanService {
     return out;
   }
 
+  async saveSettings(next: PanSettings): Promise<void> {
+    const p: PanSaveSettingsParams = { settings: next };
+    await this.call('saveSettings', p, 15000);
+    this.settings = next;
+  }
+
   async detect(text: string): Promise<PanDetectResult> {
     const p: PanDetectParams = { text: text };
     return await this.call('detect', p, 15000) as PanDetectResult;
@@ -342,12 +469,39 @@ export class PanService {
 
   async openShare(link: PanShareLink, pwd: string): Promise<PanOpenResult> {
     const p: PanOpenShareParams = { link: link, pwd: pwd };
-    return await this.call('openShare', p, 45000) as PanOpenResult;
+    // BT 磁力/种子元数据最多等待约 3 分钟
+    const timeout = link.provider === 'torrent' ? 200000 : 45000;
+    return await this.call('openShare', p, timeout) as PanOpenResult;
   }
 
   async listDir(sessionId: string, dirId: string): Promise<PanEntry[]> {
     const p: PanListDirParams = { sessionId: sessionId, dirId: dirId };
     return await this.call('listDir', p, 45000) as PanEntry[];
+  }
+
+  async listTree(sessionId: string, dirIds: string[]): Promise<PanEntry[]> {
+    const p: PanListTreeParams = { sessionId: sessionId, dirIds: dirIds };
+    return await this.call('listTree', p, 45000) as PanEntry[];
+  }
+
+  async loginToken(provider: string, token: string): Promise<PanAccount> {
+    const p: PanLoginTokenParams = { provider: provider, token: token };
+    const acc = await this.call('loginToken', p, 45000) as PanAccount;
+    await this.refreshAccounts();
+    return acc;
+  }
+
+  async xunleiWebReply(id: string, webResult: Object): Promise<void> {
+    const p: PanXunleiReplyParams = { id: id, webResult: webResult };
+    // Go 端会忽略取消/超时后的迟到回复，这里吞掉对应的错误避免打断界面
+    try {
+      await this.call('xunleiWebReply', p, 10000);
+    } catch (e) {
+    }
+  }
+
+  async reloadPendingCaptchas(): Promise<void> {
+    await this.reloadCaptchas();
   }
 
   async addShareTasks(sessionId: string, entries: PanEntry[], saveDir: string, repeatBatch: string): Promise<PanAddTasksResult> {
@@ -448,9 +602,15 @@ export class PanService {
     await this.reloadCaptchas();
   }
 
+  async refreshCaptcha(id: string): Promise<void> {
+    const p: PanIdParams = { id: id };
+    await this.call('refreshCaptcha', p, 20000);
+    await this.reloadCaptchas();
+  }
+
   private async reloadCaptchas(): Promise<void> {
     try {
-      const arr = await this.call('pendingCaptchas', new Object(), 10000) as Object[];
+      const arr = await this.call('pendingCaptchas', new Object(), 10000) as PanCaptchaItem[];
       this.captchas = Array.isArray(arr) ? arr : [];
       this.emitChanged();
     } catch (e) {

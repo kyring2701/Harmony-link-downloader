@@ -2,7 +2,7 @@ import pan from 'libpanbridge.so';
 import {
   PanAccount, PanAddProgress, PanAddTasksResult, PanDetectResult, PanEntry, PanOpenResult,
   PanProgressData, PanProgressItem, PanQRPoll, PanQRView, PanReadyData, PanRemovalReport, PanSettings,
-  PanShareLink, PanTaskView, PanTasksData, PanWireMessage
+  PanShareLink, PanTaskView, PanTasksData, PanWireMessage, PanXunleiWeb
 } from '../models/PanModels';
 
 interface PanPending {
@@ -31,6 +31,7 @@ export class PanBridge {
   onCaptcha: () => void = () => {};
   onCleanupWarning: (data: Object) => void = () => {};
   onFatal: (message: string) => void = () => {};
+  onXunleiWeb: (req: PanXunleiWeb) => void = () => {};
   private pending: Map<number, PanPending> = new Map<number, PanPending>();
 
   initEngine(dataDir: string, downloadDir: string, version: string, accountKeyHex: string): string {
@@ -131,6 +132,9 @@ export class PanBridge {
         break;
       case 'cleanupWarning':
         this.onCleanupWarning(data);
+        break;
+      case 'xunleiWeb':
+        this.onXunleiWeb(data as PanXunleiWeb);
         break;
       case 'error':
       case 'fatal': {

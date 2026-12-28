@@ -191,6 +191,10 @@ export interface PanReadyData {
   version: string;
 }
 
+export interface PanSaveSettingsParams {
+  settings: PanSettings;
+}
+
 export interface PanDetectParams {
   text: string;
 }
@@ -210,4 +214,49 @@ export interface PanAddTasksParams {
   entries: PanEntry[];
   saveDir: string;
   repeatBatch: string;
+}
+
+/** Go 迅雷网页请求事件（字段与原版 XunleiRequest 白名单一致）。 */
+export interface PanXunleiWeb {
+  id: string;
+  op: string;
+  profile?: string;
+  owner?: string;
+  shareId?: string;
+  pass?: string;
+  folder?: string;
+  page?: string;
+  fileId?: string;
+  name?: string;
+  bytes?: string;
+  digest?: string;
+  dir?: string;
+  backup?: string;
+  infoHash?: string;
+  taskId?: string;
+  path?: string;
+}
+
+export interface PanCaptchaItem {
+  id: string;
+  expiresAt?: number;
+  provider?: string;
+  prompt?: string;
+  image?: string;
+  hint?: string;
+}
+
+export interface PanLoginTokenParams {
+  provider: string;
+  token: string;
+}
+
+export interface PanListTreeParams {
+  sessionId: string;
+  dirIds: string[];
+}
+
+export interface PanXunleiReplyParams {
+  id: string;
+  webResult: Object;
 }

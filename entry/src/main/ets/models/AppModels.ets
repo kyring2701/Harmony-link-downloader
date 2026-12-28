@@ -1,0 +1,217 @@
+// Shared ArkTS data models (moved from pages/Index.ets; no business logic).
+
+export interface OptionItem {
+  choice?: string;
+  label?: string;
+  tag?: string;
+  kind?: string;
+  size?: number;
+  res?: number;
+  preview?: boolean;
+  streams?: number;
+  direct?: boolean;
+  save?: string;
+}
+
+export interface VideoInfo {
+  key?: string;
+  title?: string;
+  platform?: string;
+  uploader?: string;
+  duration?: number;
+  url?: string;
+  thumbnail?: string;
+  notice?: string;
+  gallery?: string;
+  novel?: string;
+  subs?: string[];
+  options?: OptionItem[];
+  collection?: CollectionInfo;
+}
+
+export interface CollectionInfo {
+  key?: string;
+  kind?: string;
+  title?: string;
+  current?: number;
+  count?: number;
+  pos?: string;
+}
+
+export interface CollectionEntry {
+  url?: string;
+  title?: string;
+  duration?: number;
+}
+
+export interface CollectionData {
+  error?: string;
+  kind?: string;
+  title?: string;
+  current?: number;
+  entries?: CollectionEntry[];
+  episodes?: number;
+}
+
+export interface PlaylistInfo {
+  key?: string;
+  kind?: string;
+  title?: string;
+  platform?: string;
+  uploader?: string;
+  label?: string;
+  summary?: string;
+  current?: number;
+  entries?: CollectionEntry[];
+  episodes?: number;
+  source?: string;
+  posts?: PostsState;
+}
+
+export interface PostsState {
+  next?: number;
+  total?: number;
+  alt?: boolean;
+  note?: string;
+  offset?: string;
+}
+
+export interface CollectionMore {
+  entries?: CollectionEntry[];
+  posts?: PostsState;
+  error?: string;
+}
+
+export interface BiliStatus {
+  logged_in?: boolean;
+  name?: string;
+  vip_label?: string;
+  expired?: boolean;
+  offline?: boolean;
+  error?: string;
+}
+
+export interface QrReply {
+  ok?: boolean;
+  error?: string;
+  status?: string;
+  msg?: string;
+  logged_in?: boolean;
+  name?: string;
+  vip_label?: string;
+}
+
+export interface CoverReply {
+  path?: string;
+  ext?: string;
+  error?: string;
+}
+
+export interface PortData extends VideoInfo {
+  error?: string;
+  body?: string;
+  act?: string;
+  videos?: VideoInfo[];
+  playlist?: PlaylistInfo;
+  files?: string[];
+  task_dir?: string;
+  note?: string;
+  cancelled?: boolean;
+  tag?: string;
+  index?: number;
+}
+
+export interface PortEvent {
+  event: string;
+  data?: PortData;
+  message?: string;
+  done?: number;
+  total?: number;
+  speed?: number;
+  stage?: string;
+  task_id?: string;
+  request_id?: string;
+  url?: string;
+  phase?: string;
+}
+
+export interface PollReply {
+  ok: boolean;
+  error?: string;
+  events?: PortEvent[];
+}
+
+export interface Ack {
+  ok: boolean;
+  error?: string;
+}
+
+export interface CallReply {
+  ok: boolean;
+  error?: string;
+  result?: string;
+}
+
+export interface HistoryRec {
+  id: number;
+  title?: string;
+  platform?: string;
+  quality?: string;
+  filepath?: string;
+  size?: number;
+  ts?: number;
+  url?: string;
+  section_id?: number;
+  orig_title?: string;
+}
+
+export interface ParseRec {
+  id: number;
+  kind?: string;
+  title?: string;
+  platform?: string;
+  url?: string;
+  info?: string;
+  ts?: number;
+  section_id?: number;
+}
+
+export interface SectionRec {
+  id: number;
+  name?: string;
+  icon?: string;
+  builtin?: boolean;
+  count?: number;
+  kind?: string;
+  hidden?: boolean;
+}
+
+export interface CountRec {
+  all: number;
+  video: number;
+  pan: number;
+  downloads: number;
+}
+
+export interface SubFile {
+  path?: string;
+  lang?: string;
+  name?: string;
+  ext?: string;
+}
+
+export interface TaskRec {
+  title: string;
+  path: string;
+  status: string;
+  time: number;
+  subs?: SubFile[];
+}
+
+export interface SettingsRec {
+  connections?: number;
+  codecPref?: string;
+  showHdr?: boolean;
+  wantSubs?: boolean;
+  themeMode?: string;
+}

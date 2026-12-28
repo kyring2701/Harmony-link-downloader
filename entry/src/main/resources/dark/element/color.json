@@ -1,0 +1,120 @@
+{
+  "color": [
+    {
+      "name": "ds_primary",
+      "value": "#839BFF"
+    },
+    {
+      "name": "ds_button",
+      "value": "#4162F6"
+    },
+    {
+      "name": "ds_on_primary",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "ds_primary_text",
+      "value": "#A9BAFF"
+    },
+    {
+      "name": "ds_page_bg",
+      "value": "#10131C"
+    },
+    {
+      "name": "ds_card_bg",
+      "value": "#191E2B"
+    },
+    {
+      "name": "ds_selected_bg",
+      "value": "#252F50"
+    },
+    {
+      "name": "ds_chip_bg",
+      "value": "#232A3A"
+    },
+    {
+      "name": "ds_input_bg",
+      "value": "#10131C"
+    },
+    {
+      "name": "ds_text_primary",
+      "value": "#F1F4FF"
+    },
+    {
+      "name": "ds_text_secondary",
+      "value": "#D3DAEC"
+    },
+    {
+      "name": "ds_text_tertiary",
+      "value": "#B6C0D6"
+    },
+    {
+      "name": "ds_text_body",
+      "value": "#A3AEC6"
+    },
+    {
+      "name": "ds_text_muted",
+      "value": "#94A0B8"
+    },
+    {
+      "name": "ds_text_disabled",
+      "value": "#7F8BA3"
+    },
+    {
+      "name": "ds_disabled_bg",
+      "value": "#3A4358"
+    },
+    {
+      "name": "ds_divider",
+      "value": "#2A3142"
+    },
+    {
+      "name": "ds_divider_soft",
+      "value": "#232A3A"
+    },
+    {
+      "name": "ds_success",
+      "value": "#3DD68C"
+    },
+    {
+      "name": "ds_success_text",
+      "value": "#3DD68C"
+    },
+    {
+      "name": "ds_warning",
+      "value": "#F5B95A"
+    },
+    {
+      "name": "ds_warning_text",
+      "value": "#F5B95A"
+    },
+    {
+      "name": "ds_warning_bg",
+      "value": "#3A2A12"
+    },
+    {
+      "name": "ds_error_text",
+      "value": "#FF8A8F"
+    },
+    {
+      "name": "ds_error_form",
+      "value": "#C9373D"
+    },
+    {
+      "name": "ds_error_bg_soft",
+      "value": "#3A1D22"
+    },
+    {
+      "name": "ds_scrim",
+      "value": "#D9000000"
+    },
+    {
+      "name": "start_window_background",
+      "value": "#10131C"
+    },
+    {
+      "name": "page_background",
+      "value": "#10131C"
+    }
+  ]
+}

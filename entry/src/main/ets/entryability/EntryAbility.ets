@@ -1,15 +1,35 @@
 import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
+import { fileIo as fs } from '@kit.CoreFileKit';
+import { applyThemeMode } from '../utils/Theme';
 
 const DOMAIN = 0x0000;
 const TAG = 'EmptyAbilitySmoke';
+
+interface StoredTheme {
+  themeMode?: string;
+}
 
 export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(DOMAIN, TAG, 'EntryAbility onCreate. ability=%{public}s reason=%{public}d',
       want.abilityName ?? '', launchParam.launchReason);
+    this.applyStoredTheme();
     this.handleSharedWant(want);
+  }
+
+  private applyStoredTheme(): void {
+    try {
+      const path = this.context.filesDir + '/settings.json';
+      if (!fs.accessSync(path)) {
+        return;
+      }
+      const rec = JSON.parse(fs.readTextSync(path)) as StoredTheme;
+      applyThemeMode(this.context, rec.themeMode);
+    } catch (e) {
+      // First launch or unreadable settings: keep following the system theme.
+    }
   }
 
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {

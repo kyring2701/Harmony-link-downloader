@@ -1,218 +1,39 @@
 import { zlib, BusinessError, pasteboard } from '@kit.BasicServicesKit';
 import { fileIo as fs, picker, fileUri } from '@kit.CoreFileKit';
-import linkdown from 'liblinkdown.so';
+import { applyThemeMode, normalizeThemeMode, THEME_CHOICES, ThemeChoice, THEME_SYSTEM } from '../utils/Theme';
+import { PY_REV } from '../generated/PythonRev';
 
-const PY_REV = 'full-1';
-
-interface OptionItem {
-  choice?: string;
-  label?: string;
-  tag?: string;
-  kind?: string;
-  size?: number;
-  res?: number;
-  preview?: boolean;
-  streams?: number;
-  direct?: boolean;
-  save?: string;
-}
-
-interface VideoInfo {
-  key?: string;
-  title?: string;
-  platform?: string;
-  uploader?: string;
-  duration?: number;
-  url?: string;
-  thumbnail?: string;
-  notice?: string;
-  gallery?: string;
-  novel?: string;
-  subs?: string[];
-  options?: OptionItem[];
-  collection?: CollectionInfo;
-}
-
-interface CollectionInfo {
-  key?: string;
-  kind?: string;
-  title?: string;
-  current?: number;
-  count?: number;
-  pos?: string;
-}
-
-interface CollectionEntry {
-  url?: string;
-  title?: string;
-  duration?: number;
-}
-
-interface CollectionData {
-  error?: string;
-  kind?: string;
-  title?: string;
-  current?: number;
-  entries?: CollectionEntry[];
-  episodes?: number;
-}
-
-interface PlaylistInfo {
-  key?: string;
-  kind?: string;
-  title?: string;
-  platform?: string;
-  uploader?: string;
-  label?: string;
-  summary?: string;
-  current?: number;
-  entries?: CollectionEntry[];
-  episodes?: number;
-  source?: string;
-  posts?: PostsState;
-}
-
-interface PostsState {
-  next?: number;
-  total?: number;
-  alt?: boolean;
-  note?: string;
-  offset?: string;
-}
-
-interface CollectionMore {
-  entries?: CollectionEntry[];
-  posts?: PostsState;
-  error?: string;
-}
-
-interface BiliStatus {
-  logged_in?: boolean;
-  name?: string;
-  vip_label?: string;
-  expired?: boolean;
-  offline?: boolean;
-  error?: string;
-}
-
-interface QrReply {
-  ok?: boolean;
-  error?: string;
-  status?: string;
-  msg?: string;
-  logged_in?: boolean;
-  name?: string;
-  vip_label?: string;
-}
-
-interface CoverReply {
-  path?: string;
-  ext?: string;
-  error?: string;
-}
-
-interface PortData extends VideoInfo {
-  error?: string;
-  body?: string;
-  act?: string;
-  videos?: VideoInfo[];
-  playlist?: PlaylistInfo;
-  files?: string[];
-  task_dir?: string;
-  note?: string;
-  cancelled?: boolean;
-  tag?: string;
-}
-
-interface PortEvent {
-  event: string;
-  data?: PortData;
-  message?: string;
-  done?: number;
-  total?: number;
-  speed?: number;
-  stage?: string;
-}
-
-interface PollReply {
-  ok: boolean;
-  error?: string;
-  events?: PortEvent[];
-}
-
-interface Ack {
-  ok: boolean;
-  error?: string;
-}
-
-interface CallReply {
-  ok: boolean;
-  error?: string;
-  result?: string;
-}
-
-interface HistoryRec {
-  id: number;
-  title?: string;
-  platform?: string;
-  quality?: string;
-  filepath?: string;
-  size?: number;
-  ts?: number;
-  url?: string;
-  section_id?: number;
-  orig_title?: string;
-}
-
-interface ParseRec {
-  id: number;
-  kind?: string;
-  title?: string;
-  platform?: string;
-  url?: string;
-  info?: string;
-  ts?: number;
-  section_id?: number;
-}
-
-interface SectionRec {
-  id: number;
-  name?: string;
-  icon?: string;
-  builtin?: boolean;
-  count?: number;
-  kind?: string;
-  hidden?: boolean;
-}
-
-interface CountRec {
-  all: number;
-  video: number;
-  pan: number;
-  downloads: number;
-}
-
-interface SubFile {
-  path?: string;
-  lang?: string;
-  name?: string;
-  ext?: string;
-}
-
-interface TaskRec {
-  title: string;
-  path: string;
-  status: string;
-  time: number;
-  subs?: SubFile[];
-}
-
-interface SettingsRec {
-  connections?: number;
-  codecPref?: string;
-  showHdr?: boolean;
-  wantSubs?: boolean;
-}
+import {
+  OptionItem,
+  VideoInfo,
+  CollectionInfo,
+  CollectionEntry,
+  CollectionData,
+  PlaylistInfo,
+  PostsState,
+  CollectionMore,
+  BiliStatus,
+  QrReply,
+  CoverReply,
+  PortData,
+  PortEvent,
+  PollReply,
+  Ack,
+  CallReply,
+  HistoryRec,
+  ParseRec,
+  SectionRec,
+  CountRec,
+  SubFile,
+  SettingsRec
+} from '../models/AppModels';
+import {
+  DownloadTask,
+  DownloadTaskSource,
+  DownloadTaskState
+} from '../models/DownloadTask';
+import { PythonBridge } from '../services/PythonBridge';
+import { DownloadStore } from '../stores/DownloadStore';
 
 @Entry
 @Component
@@ -221,6 +42,7 @@ struct Index {
   @State status: string = '正在启动…';
   @State ready: boolean = false;
   @State busy: boolean = false;
+  @State parsing: boolean = false;
   @State taskType: string = '';
   @State cards: VideoInfo[] = [];
   @State selIndices: number[] = [];
@@ -255,11 +77,12 @@ struct Index {
   @State parseRecords: ParseRec[] = [];
   @State sections: SectionRec[] = [];
   @State counts: CountRec = { all: 0, video: 0, pan: 0, downloads: 0 };
-  @State tasks: TaskRec[] = [];
+  @State tasks: DownloadTask[] = [];
   @State connections: number = 8;
   @State codecPref: string = 'compat';
   @State showHdr: boolean = true;
   @State wantSubs: boolean = true;
+  @State themeMode: string = THEME_SYSTEM;
   @State biliLoggedIn: boolean = false;
   @State biliName: string = '';
   @State biliVip: string = '';
@@ -270,10 +93,19 @@ struct Index {
   private timer: number = -1;
   private qrTimer: number = -1;
   private activeKey: string = '';
+  private bridge: PythonBridge = new PythonBridge();
   private activeIndex: number = 0;
   private connOptions: number[] = [1, 4, 8, 16];
   private codecLabels: string[] = ['兼容', '体积', '画质', 'H.264', 'H.265', 'AV1', 'VP9'];
   private codecValues: string[] = ['compat', 'quality', 'best', 'h264', 'h265', 'av1', 'vp9'];
+  private store: DownloadStore = new DownloadStore();
+  private activeTaskId: string = '';
+  private lastTaskPersist: number = 0;
+  private queue: string[] = [];
+  private restartedTaskIds: string[] = [];
+  private parseRequestId: string = '';
+  private parseCounter: number = 0;
+  private filesDirPath: string = '';
 
   aboutToAppear(): void {
     this.timer = setInterval(() => {
@@ -292,19 +124,20 @@ struct Index {
   private async boot(): Promise<void> {
     try {
       this.loadSettings();
+      applyThemeMode(getContext(this), this.themeMode);
       this.loadTasks();
       const ctx = getContext(this);
       const filesDir = ctx.filesDir;
+      this.filesDirPath = filesDir;
       const pyHome = filesDir + '/python';
       const zipPath = filesDir + '/python312.zip';
-      this.status = '复制 Python 运行时…';
-      const data = await ctx.resourceManager.getRawFileContent('python312.zip');
-      const zipFile = fs.openSync(zipPath, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
-      fs.writeSync(zipFile.fd, data.buffer as ArrayBuffer);
-      fs.closeSync(zipFile.fd);
-
       const marker = pyHome + '/.rev_' + PY_REV;
       if (!fs.accessSync(marker)) {
+        this.status = '复制 Python 运行时…';
+        const data = await ctx.resourceManager.getRawFileContent('python312.zip');
+        const zipFile = fs.openSync(zipPath, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+        fs.writeSync(zipFile.fd, data.buffer as ArrayBuffer);
+        fs.closeSync(zipFile.fd);
         if (fs.accessSync(pyHome)) {
           fs.rmdirSync(pyHome);
         }
@@ -317,18 +150,11 @@ struct Index {
       }
 
       this.status = '启动内嵌 CPython 与解析内核…';
-      const initRes = linkdown.init(pyHome);
+      const initRes = this.bridge.initRuntime(pyHome);
       if (initRes !== 'OK') {
         throw new Error(initRes);
       }
-      const initRaw = linkdown.invoke('init', JSON.stringify({
-        files_dir: filesDir,
-        cache_dir: ctx.cacheDir,
-        connections: this.connections,
-        codec_pref: this.codecPref,
-        show_hdr: this.showHdr,
-      }));
-      const initAck = JSON.parse(initRaw) as Ack;
+      const initAck = this.bridge.initCore(filesDir, ctx.cacheDir, this.connections, this.codecPref, this.showHdr);
       if (!initAck.ok) {
         throw new Error(initAck.error ?? '解析内核初始化失败');
       }
@@ -361,8 +187,8 @@ struct Index {
     this.url = match[0];
     this.page = 'home';
     this.drawerOpen = false;
-    if (this.busy) {
-      this.status = '已接收分享链接，当前任务完成后再解析';
+    if (this.parsing) {
+      this.status = '已接收分享链接，当前解析完成后会自动继续';
       return;
     }
     this.status = '已接收分享链接，正在解析…';
@@ -374,8 +200,7 @@ struct Index {
       return;
     }
     try {
-      const raw = linkdown.invoke('poll', '');
-      const reply = JSON.parse(raw) as PollReply;
+      const reply = this.bridge.poll();
       if (!reply.ok) {
         this.status = '轮询失败: ' + (reply.error ?? '未知错误');
         return;
@@ -390,33 +215,103 @@ struct Index {
     }
   }
 
+  private clearActive(): void {
+    this.activeTaskId = '';
+    this.activeKey = '';
+    this.activeIndex = 0;
+    this.activeTitle = '';
+    this.busy = false;
+    this.taskType = '';
+  }
+
   private handleEvent(ev: PortEvent): void {
     if (ev.event === 'progress') {
-      const done = ev.done ?? 0;
-      const total = ev.total ?? 0;
-      this.progress = total > 0 ? Math.min(100, Math.floor(done * 100 / total)) : this.progress;
-      const speed = ev.speed ?? 0;
-      this.progressText = (done / 1048576).toFixed(1) + ' MB' +
-        (total > 0 ? ' / ' + (total / 1048576).toFixed(1) + ' MB' : '') +
-        (speed > 0 ? ' · ' + (speed / 1048576).toFixed(2) + ' MB/s' : '') +
-        (ev.stage ? ' · ' + ev.stage : '');
-      this.status = '下载中';
+      this.handleProgress(ev);
     } else if (ev.event === 'parsed') {
+      if (ev.request_id && ev.request_id.length > 0 && ev.request_id !== this.parseRequestId) {
+        return;
+      }
+      this.parseRequestId = '';
+      this.parsing = false;
       this.handleParsed(ev.data ?? {});
       this.loadHistory();
+    } else if (ev.event === 'paused') {
+      this.handlePaused(ev.data ?? {}, ev.task_id ?? '');
     } else if (ev.event === 'download_done') {
-      this.handleDownload(ev.data ?? {});
+      this.handleDownload(ev.data ?? {}, ev.task_id ?? '');
       this.loadHistory();
     } else if (ev.event === 'error') {
-      this.busy = false;
-      this.taskType = '';
-      this.status = '失败: ' + (ev.message ?? '未知错误');
+      this.handleWorkerError(ev);
+    }
+  }
+
+  private handleProgress(ev: PortEvent): void {
+    const taskId = (ev.task_id && ev.task_id.length > 0) ? ev.task_id : this.activeTaskId;
+    if (taskId.length === 0) {
+      return;
+    }
+    const task = this.store.get(taskId);
+    if (!task) {
+      return;
+    }
+    const done = ev.done ?? 0;
+    const total = ev.total ?? 0;
+    const speed = ev.speed ?? 0;
+    const stage = ev.stage ?? '';
+    const resolving = stage.indexOf('重新解析') >= 0 || stage.indexOf('核对原链接') >= 0;
+    const merging = stage.indexOf('合并') >= 0 || stage.indexOf('合流') >= 0;
+    let state = DownloadTaskState.Downloading;
+    let status = '下载中';
+    if (resolving) {
+      state = DownloadTaskState.Resolving;
+      status = stage;
+    }
+    if (merging) {
+      state = DownloadTaskState.Merging;
+      status = '正在无损合流…';
+    }
+    const percent = total > 0 ? Math.min(100, Math.floor(done * 100 / total)) : task.progress;
+    const prevState = task.state;
+    const updated = this.store.update(taskId, {
+      state: state,
+      status: status,
+      downloadedBytes: done,
+      totalBytes: total,
+      progress: percent,
+      speedBps: speed,
+      error: '',
+      paused: false,
+      resumable: true
+    });
+    if (!updated) {
+      return;
+    }
+    if (taskId === this.activeTaskId) {
+      this.progress = percent;
+      if (resolving && done === 0) {
+        this.progressText = stage;
+      } else {
+        this.progressText = (done / 1048576).toFixed(1) + ' MB' +
+          (total > 0 ? ' / ' + (total / 1048576).toFixed(1) + ' MB' : '') +
+          (speed > 0 ? ' · ' + (speed / 1048576).toFixed(2) + ' MB/s' : '') +
+          (stage.length > 0 ? ' · ' + stage : '');
+      }
+      this.status = status;
+    }
+    if (prevState !== state || state === DownloadTaskState.Merging) {
+      this.tasks = this.store.list();
+      this.persistTasks();
+    } else {
+      const now = Date.now();
+      if (now - this.lastTaskPersist >= 1500) {
+        this.lastTaskPersist = now;
+        this.tasks = this.store.list();
+        this.persistTasks();
+      }
     }
   }
 
   private handleParsed(data: PortData): void {
-    this.busy = false;
-    this.taskType = '';
     if (data.error) {
       this.cards = [];
       this.selIndices = [];
@@ -455,15 +350,66 @@ struct Index {
     }
   }
 
-  private handleDownload(data: PortData): void {
-    this.busy = false;
-    this.taskType = '';
+  private handlePaused(data: PortData, taskId: string): void {
+    const id = taskId.length > 0 ? taskId : this.activeTaskId;
+    const task = id.length > 0 ? this.store.get(id) : null;
+    if (id.length > 0) {
+      const dir = data.task_dir ?? '';
+      const updated = this.store.update(id, {
+        state: DownloadTaskState.Paused,
+        status: '已暂停',
+        error: '',
+        speedBps: 0,
+        paused: true,
+        resumable: true,
+        parseKey: data.key ?? (task ? task.parseKey : ''),
+        optionIndex: typeof data.index === 'number' ? data.index : (task ? task.optionIndex : 0),
+        tempFiles: dir.length > 0 ? [dir] : []
+      });
+      if (updated) {
+        this.tasks = this.store.list();
+      }
+    }
+    if (id === this.activeTaskId) {
+      this.clearActive();
+      this.progressText = '';
+      this.status = '已暂停，可在「任务」页继续';
+    }
+    this.persistTasks();
+    this.pumpQueue();
+  }
+
+  private handleDownload(data: PortData, taskId: string = ''): void {
+    const id = taskId.length > 0 ? taskId : this.activeTaskId;
+    const task = id.length > 0 ? this.store.get(id) : null;
     if (data.error) {
-      this.status = data.cancelled ? '已取消下载' : '下载失败: ' + data.error;
-      this.files = [];
-      this.subtitleFiles = [];
+      const message = data.error;
+      const cancelled = data.cancelled === true;
+      const resumable = task !== null && (task.sourceUrl.length > 0 || task.parseKey.length > 0);
+      if (id.length > 0) {
+        this.store.update(id, {
+          state: cancelled ? DownloadTaskState.Cancelled : DownloadTaskState.Failed,
+          status: cancelled ? '已取消' : '下载失败: ' + message,
+          error: cancelled ? '' : message,
+          speedBps: 0,
+          paused: false,
+          resumable: resumable,
+          completedAt: Date.now()
+        });
+        this.tasks = this.store.list();
+      }
+      if (id === this.activeTaskId) {
+        this.clearActive();
+        this.progressText = '';
+        this.status = cancelled ? '已取消下载' : '下载失败: ' + message;
+      }
+      this.persistTasks();
+      this.pumpQueue();
       return;
     }
+    const key = data.key ?? (task ? task.parseKey : '');
+    const optIndex = typeof data.index === 'number' ? data.index : (task ? task.optionIndex : 0);
+    const title = data.title ?? (task ? task.title : (this.activeTitle.length > 0 ? this.activeTitle : '未命名'));
     this.progress = 100;
     this.files = data.files ?? [];
     const rawSubs = data.subs as Object[] | undefined;
@@ -478,14 +424,27 @@ struct Index {
     }
     this.subtitleFiles = parsedSubs;
     this.note = data.note ?? '';
-    this.lastTitle = data.title ?? (this.activeTitle.length > 0 ? this.activeTitle : '未命名');
+    this.lastTitle = title;
     let taskStatus = '已完成';
+    let taskState = DownloadTaskState.Completed;
+    let taskError = '';
     if (this.files.length > 1) {
-      const dir = data.task_dir ?? this.files[0].substring(0, this.files[0].lastIndexOf('/'));
+      const dir = data.task_dir ?? (task ? task.outDir : '');
       const merged = dir + '/merged.mp4';
       this.status = '正在无损合并音视频…';
+      if (id.length > 0) {
+        const merging = this.store.update(id, {
+          state: DownloadTaskState.Merging,
+          status: '正在无损合并音视频…',
+          speedBps: 0
+        });
+        if (merging) {
+          this.tasks = this.store.list();
+          this.persistTasks();
+        }
+      }
       try {
-        const result = linkdown.remux(this.files[0], this.files[1], merged);
+        const result = this.bridge.remux(this.files[0], this.files[1], merged);
         if (result === 'OK') {
           this.files = [merged];
           this.status = '下载完成（已无损合并音视频）';
@@ -493,28 +452,52 @@ struct Index {
         } else {
           this.status = '下载完成，但合流失败: ' + result;
           taskStatus = '已下载（合流失败）';
+          taskState = DownloadTaskState.Failed;
+          taskError = '合流失败: ' + result;
         }
       } catch (e) {
         const err = e as BusinessError;
         this.status = '下载完成，但合流异常: ' + (err.message ?? String(e));
         taskStatus = '已下载（合流异常）';
+        taskState = DownloadTaskState.Failed;
+        taskError = '合流异常: ' + (err.message ?? String(e));
       }
     } else {
       this.status = '下载完成';
     }
-    const task: TaskRec = {
-      title: this.lastTitle,
-      path: this.files.join('\n'),
-      status: taskStatus,
-      time: Date.now(),
-      subs: this.subtitleFiles.slice(),
-    };
-    this.tasks.unshift(task);
-    while (this.tasks.length > 100) {
-      this.tasks.pop();
+    const savePath = this.files.length > 0 ? this.files[0] : '';
+    const slash = savePath.lastIndexOf('/');
+    const filename = slash >= 0 ? savePath.substring(slash + 1) : savePath;
+    if (id.length > 0) {
+      const updated = this.store.update(id, {
+        state: taskState,
+        status: taskStatus,
+        error: taskError,
+        path: this.files.join('\n'),
+        subs: this.subtitleFiles.slice(),
+        progress: 100,
+        speedBps: 0,
+        savePath: savePath,
+        filename: filename,
+        completedAt: Date.now(),
+        paused: false,
+        resumable: false,
+        parseKey: key,
+        optionIndex: optIndex,
+        optionTag: data.tag ?? (task ? task.optionTag : ''),
+        outDir: data.task_dir ?? (task ? task.outDir : ''),
+        tempFiles: []
+      });
+      if (updated) {
+        this.tasks = this.store.list();
+      }
+    }
+    if (id === this.activeTaskId) {
+      this.clearActive();
+      this.progressText = '';
     }
     this.persistTasks();
-    if (this.files.length > 0 && this.activeKey.length > 0) {
+    if (this.files.length > 0 && key.length > 0) {
       try {
         let size = 0;
         try {
@@ -522,15 +505,51 @@ struct Index {
         } catch (e) {
           size = 0;
         }
-        this.callBridge('history_add', '{"key":' + JSON.stringify(this.activeKey) +
-          ',"index":' + this.activeIndex + ',"uri":' + JSON.stringify(this.files[0]) + ',"size":' + size + '}');
+        this.callBridge('history_add', '{"key":' + JSON.stringify(key) +
+          ',"index":' + optIndex +
+          ',"uri":' + JSON.stringify(this.files[0]) + ',"size":' + size + '}');
       } catch (e) {
       }
     }
+    this.pumpQueue();
+  }
+
+  private handleWorkerError(ev: PortEvent): void {
+    if (ev.phase === 'parse' || (ev.phase !== 'download' && ev.task_id === undefined)) {
+      if (ev.request_id && this.parseRequestId && ev.request_id !== this.parseRequestId) {
+        return;
+      }
+      this.parsing = false;
+      this.parseRequestId = '';
+      this.status = '失败: ' + (ev.message ?? '未知错误');
+      return;
+    }
+    const id = (ev.task_id && ev.task_id.length > 0) ? ev.task_id : this.activeTaskId;
+    const message = ev.message ?? '未知错误';
+    const task = id.length > 0 ? this.store.get(id) : null;
+    if (id.length > 0) {
+      this.store.update(id, {
+        state: DownloadTaskState.Failed,
+        status: '下载失败: ' + message,
+        error: message,
+        speedBps: 0,
+        paused: false,
+        resumable: task !== null && task.sourceUrl.length > 0,
+        completedAt: Date.now()
+      });
+      this.tasks = this.store.list();
+    }
+    if (id === this.activeTaskId) {
+      this.clearActive();
+      this.progressText = '';
+      this.status = '下载失败: ' + message;
+    }
+    this.persistTasks();
+    this.pumpQueue();
   }
 
   private extract(): void {
-    if (this.busy) {
+    if (this.parsing) {
       return;
     }
     if (!this.ready) {
@@ -541,13 +560,15 @@ struct Index {
       this.status = '请先输入链接';
       return;
     }
+    this.parseCounter += 1;
+    const requestId = 'req-' + Date.now().toString(36) + '-' + this.parseCounter.toString();
     try {
-      const raw = linkdown.invoke('parse', JSON.stringify({ url: this.url.trim() }));
-      const ack = JSON.parse(raw) as Ack;
+      const ack = this.bridge.parse(this.url.trim(), requestId);
       if (!ack.ok) {
         this.status = '解析启动失败: ' + (ack.error ?? '未知错误');
         return;
       }
+      this.parseRequestId = requestId;
       this.cards = [];
       this.selIndices = [];
       this.files = [];
@@ -556,11 +577,12 @@ struct Index {
       this.lastTitle = '';
       this.playlistData = null;
       this.collectionOpen = false;
-      this.progress = 0;
-      this.progressText = '';
-      this.busy = true;
-      this.taskType = 'parse';
-      this.status = '解析中…';
+      if (!this.busy) {
+        this.progress = 0;
+        this.progressText = '';
+      }
+      this.parsing = true;
+      this.status = this.busy ? '解析中…（后台继续下载）' : '解析中…';
     } catch (e) {
       const err = e as BusinessError;
       this.status = '桥接错误: ' + (err.message ?? String(e));
@@ -568,53 +590,334 @@ struct Index {
   }
 
   private startDownload(info: VideoInfo, optIndex: number): void {
-    if (!this.ready || this.busy) {
+    if (!this.ready) {
+      return;
+    }
+    if (this.parsing) {
+      this.status = '正在解析新链接，请稍候';
+      return;
+    }
+    const now = Date.now();
+    const id = 'py-' + now.toString(36) + '-' + Math.floor(Math.random() * 46656).toString(36);
+    const opts = info.options ?? [];
+    let optionTag = '';
+    let contentType = 'video';
+    if (opts.length > 0) {
+      const chosen = opts[Math.min(optIndex, opts.length - 1)];
+      optionTag = chosen.tag ?? '';
+      if (chosen.kind === 'audio') {
+        contentType = 'audio';
+      }
+    }
+    const sourceUrl = (info.url && info.url.length > 0) ? info.url : this.url.trim();
+    const filesDir = this.filesDirPath.length > 0 ? this.filesDirPath : getContext(this).filesDir;
+    const task: DownloadTask = {
+      id: id,
+      source: DownloadTaskSource.Python,
+      state: DownloadTaskState.Queued,
+      title: info.title ?? '未命名',
+      path: '',
+      status: this.busy ? '排队中' : '准备下载…',
+      time: now,
+      subs: [],
+      contentType: contentType,
+      filename: '',
+      downloadedBytes: 0,
+      totalBytes: 0,
+      progress: 0,
+      speedBps: 0,
+      savePath: '',
+      error: '',
+      tempFiles: [],
+      createdAt: now,
+      completedAt: 0,
+      paused: false,
+      resumable: true,
+      sourceUrl: sourceUrl,
+      parseKey: info.key ?? '',
+      optionIndex: optIndex,
+      optionTag: optionTag,
+      choice: '',
+      outDir: filesDir + '/downloads/task-' + id
+    };
+    this.store.add(task);
+    this.tasks = this.store.list();
+    this.persistTasks();
+    if (this.busy) {
+      this.queue.push(id);
+      this.status = '已加入下载队列（排队 ' + this.queue.length.toString() + ' 个）';
+      return;
+    }
+    this.startTask(task);
+  }
+
+  private startTask(task: DownloadTask): void {
+    if (task.parseKey.length === 0) {
+      this.store.update(task.id, {
+        state: DownloadTaskState.Failed,
+        status: '解析结果已失效，请重新解析',
+        error: '缺少解析结果',
+        speedBps: 0,
+        completedAt: Date.now()
+      });
+      this.tasks = this.store.list();
+      this.persistTasks();
+      this.status = '下载启动失败: 缺少解析结果';
+      this.pumpQueue();
+      return;
+    }
+    const ack = this.bridge.download(task.parseKey, task.optionIndex, this.wantSubs, task.outDir, task.id, task.optionTag);
+    if (!ack.ok) {
+      this.store.update(task.id, {
+        state: DownloadTaskState.Failed,
+        status: '启动失败: ' + (ack.error ?? '未知错误'),
+        error: ack.error ?? '未知错误',
+        speedBps: 0,
+        completedAt: Date.now()
+      });
+      this.tasks = this.store.list();
+      this.persistTasks();
+      this.status = '下载启动失败: ' + (ack.error ?? '未知错误');
+      this.pumpQueue();
+      return;
+    }
+    this.activeTaskId = task.id;
+    this.activeKey = task.parseKey;
+    this.activeIndex = task.optionIndex;
+    this.activeTitle = task.title;
+    this.busy = true;
+    this.taskType = 'download';
+    this.progress = task.progress;
+    this.progressText = '';
+    this.status = '准备下载…';
+    this.store.update(task.id, {
+      state: DownloadTaskState.Queued,
+      status: '准备下载…',
+      error: '',
+      paused: false
+    });
+    this.tasks = this.store.list();
+    this.persistTasks();
+  }
+
+  private startRestartTask(task: DownloadTask): void {
+    if (task.sourceUrl.length === 0) {
+      this.store.update(task.id, {
+        state: DownloadTaskState.Failed,
+        status: '缺少原链接，请重新解析',
+        error: '缺少原链接',
+        completedAt: Date.now()
+      });
+      this.tasks = this.store.list();
+      this.persistTasks();
+      this.status = '无法续传：缺少原链接，请重新解析';
+      return;
+    }
+    const ack = this.bridge.restartDownload(task.sourceUrl, task.optionIndex, task.optionTag,
+      this.wantSubs, task.outDir, task.id);
+    if (!ack.ok) {
+      this.store.update(task.id, {
+        state: DownloadTaskState.Failed,
+        status: '启动失败: ' + (ack.error ?? '未知错误'),
+        error: ack.error ?? '未知错误',
+        speedBps: 0,
+        completedAt: Date.now()
+      });
+      this.tasks = this.store.list();
+      this.persistTasks();
+      this.status = '续传启动失败: ' + (ack.error ?? '未知错误');
+      this.pumpQueue();
+      return;
+    }
+    this.activeTaskId = task.id;
+    this.activeKey = task.parseKey;
+    this.activeIndex = task.optionIndex;
+    this.activeTitle = task.title;
+    this.busy = true;
+    this.taskType = 'download';
+    this.progress = task.progress;
+    this.progressText = '';
+    this.status = '重新解析原链接…';
+    this.store.update(task.id, {
+      state: DownloadTaskState.Resolving,
+      status: '重新解析原链接…',
+      error: '',
+      paused: false
+    });
+    this.tasks = this.store.list();
+    this.persistTasks();
+  }
+
+  private pumpQueue(): void {
+    if (this.busy) {
+      return;
+    }
+    while (this.queue.length > 0) {
+      const id = this.queue.shift();
+      if (!id) {
+        continue;
+      }
+      const task = this.store.get(id);
+      if (!task || task.state !== DownloadTaskState.Queued) {
+        continue;
+      }
+      if (this.restartedTaskIds.indexOf(id) >= 0 || task.parseKey.length === 0) {
+        this.startRestartTask(task);
+      } else {
+        this.startTask(task);
+      }
+      return;
+    }
+  }
+
+  private pauseTask(): void {
+    if (!this.busy) {
       return;
     }
     try {
-      const raw = linkdown.invoke('download', JSON.stringify({
-        key: info.key ?? '',
-        index: optIndex,
-        want_subs: this.wantSubs,
-      }));
-      const ack = JSON.parse(raw) as Ack;
-      if (!ack.ok) {
-        this.status = '下载启动失败: ' + (ack.error ?? '未知错误');
-        return;
+      this.bridge.pause();
+      this.status = '正在暂停…';
+      if (this.activeTaskId.length > 0) {
+        const updated = this.store.update(this.activeTaskId, { status: '正在暂停…', speedBps: 0 });
+        if (updated) {
+          this.tasks = this.store.list();
+          this.persistTasks();
+        }
       }
-      this.files = [];
-      this.subtitleFiles = [];
-      this.note = '';
-      this.lastTitle = '';
-      this.activeTitle = info.title ?? '';
-      this.activeKey = info.key ?? '';
-      this.activeIndex = optIndex;
-      this.progress = 0;
-      this.progressText = '';
-      this.busy = true;
-      this.taskType = 'download';
-      this.status = '准备下载…';
     } catch (e) {
       const err = e as BusinessError;
-      this.status = '桥接错误: ' + (err.message ?? String(e));
+      this.status = '暂停失败: ' + (err.message ?? String(e));
     }
   }
 
   private cancelTask(): void {
-    if (this.taskType !== 'download') {
+    if (!this.busy) {
       return;
     }
     try {
-      linkdown.invoke('cancel', '');
+      this.bridge.cancel();
       this.status = '正在取消…';
+      if (this.activeTaskId.length > 0) {
+        const updated = this.store.update(this.activeTaskId, { status: '正在取消…', speedBps: 0 });
+        if (updated) {
+          this.tasks = this.store.list();
+          this.persistTasks();
+        }
+      }
     } catch (e) {
       const err = e as BusinessError;
       this.status = '取消失败: ' + (err.message ?? String(e));
     }
   }
 
-  private pasteAndParse(): void {
+  private resumeTask(task: DownloadTask): void {
+    if (!this.ready) {
+      this.status = '内核尚未就绪，请稍候';
+      return;
+    }
+    if (task.parseKey.length === 0 && task.sourceUrl.length === 0) {
+      this.status = '缺少原链接或解析结果，请重新解析';
+      return;
+    }
+    const useRestart = this.restartedTaskIds.indexOf(task.id) >= 0 || task.parseKey.length === 0 ||
+      ((task.state === DownloadTaskState.Failed || task.state === DownloadTaskState.Cancelled) &&
+        task.sourceUrl.length > 0);
+    if (useRestart && this.restartedTaskIds.indexOf(task.id) < 0) {
+      this.restartedTaskIds.push(task.id);
+    }
     if (this.busy) {
+      this.store.update(task.id, {
+        state: DownloadTaskState.Queued,
+        status: '排队中（等待续传）',
+        error: '',
+        paused: false,
+        resumable: true,
+        speedBps: 0
+      });
+      if (this.queue.indexOf(task.id) < 0) {
+        this.queue.push(task.id);
+      }
+      this.tasks = this.store.list();
+      this.persistTasks();
+      this.status = '已加入续传队列（排队 ' + this.queue.length.toString() + ' 个）';
+      return;
+    }
+    this.store.update(task.id, {
+      state: DownloadTaskState.Queued,
+      status: useRestart ? '重新解析原链接…' : '准备继续…',
+      error: '',
+      paused: false,
+      resumable: true
+    });
+    this.tasks = this.store.list();
+    const fresh = this.store.get(task.id);
+    if (!fresh) {
+      return;
+    }
+    if (useRestart) {
+      this.startRestartTask(fresh);
+    } else {
+      this.startTask(fresh);
+    }
+  }
+
+  private cancelQueuedTask(task: DownloadTask): void {
+    if (task.id === this.activeTaskId) {
+      this.cancelTask();
+      return;
+    }
+    const qi = this.queue.indexOf(task.id);
+    if (qi >= 0) {
+      this.queue.splice(qi, 1);
+    }
+    if (task.state === DownloadTaskState.Queued) {
+      this.store.update(task.id, {
+        state: DownloadTaskState.Cancelled,
+        status: '已取消排队',
+        error: '',
+        completedAt: Date.now()
+      });
+      this.tasks = this.store.list();
+      this.persistTasks();
+    }
+  }
+
+  private removeTask(index: number): void {
+    const t = this.tasks[index];
+    if (!t) {
+      return;
+    }
+    if (t.id === this.activeTaskId) {
+      this.status = '请先暂停或取消当前下载，再删除该任务';
+      return;
+    }
+    const qi = this.queue.indexOf(t.id);
+    if (qi >= 0) {
+      this.queue.splice(qi, 1);
+    }
+    this.store.removeAt(index);
+    this.tasks = this.store.list();
+    this.persistTasks();
+  }
+
+  private clearTasks(): void {
+    if (this.busy) {
+      this.status = '请先暂停或取消当前下载，再清空任务记录';
+      return;
+    }
+    this.queue = [];
+    this.restartedTaskIds = [];
+    this.store.clear();
+    this.tasks = [];
+    this.persistTasks();
+  }
+
+  private queuedCount(): number {
+    return this.queue.length;
+  }
+
+  private pasteAndParse(): void {
+    if (this.parsing) {
       return;
     }
     try {
@@ -633,7 +936,7 @@ struct Index {
   }
 
   private newSession(): void {
-    if (this.busy) {
+    if (this.parsing) {
       return;
     }
     this.page = 'home';
@@ -645,9 +948,13 @@ struct Index {
     this.subtitleFiles = [];
     this.note = '';
     this.lastTitle = '';
-    this.progress = 0;
-    this.progressText = '';
-    this.status = '就绪，粘贴链接开始解析';
+    if (!this.busy) {
+      this.progress = 0;
+      this.progressText = '';
+      this.status = '就绪，粘贴链接开始解析';
+    } else {
+      this.status = '下载任务仍在后台进行，可在「任务」页查看';
+    }
   }
 
   private optionSelects(info: VideoInfo): SelectOption[] {
@@ -893,8 +1200,8 @@ struct Index {
       this.status = '这个条目没有可用链接';
       return;
     }
-    if (this.busy) {
-      this.status = '已有任务进行中，请稍候再试';
+    if (this.parsing) {
+      this.status = '当前链接仍在解析，请稍候再试';
       return;
     }
     this.page = 'home';
@@ -1038,6 +1345,9 @@ struct Index {
       if (s.wantSubs !== undefined) {
         this.wantSubs = s.wantSubs;
       }
+      if (s.themeMode !== undefined) {
+        this.themeMode = normalizeThemeMode(s.themeMode);
+      }
     } catch (e) {
     }
   }
@@ -1048,36 +1358,46 @@ struct Index {
       codecPref: this.codecPref,
       showHdr: this.showHdr,
       wantSubs: this.wantSubs,
+      themeMode: this.themeMode,
     };
     this.writeText('settings.json', JSON.stringify(s));
   }
 
+  private changeTheme(mode: string): void {
+    this.themeMode = normalizeThemeMode(mode);
+    try {
+      applyThemeMode(getContext(this), this.themeMode);
+    } catch (e) {
+    }
+    this.persistSettings();
+  }
+
   private loadTasks(): void {
     const txt = this.readText('tasks.json');
-    if (txt.length === 0) {
-      return;
+    this.tasks = this.store.load(txt);
+    if (this.store.markInterrupted('应用重启时下载进程已结束')) {
+      this.tasks = this.store.list();
+      this.persistTasks();
     }
-    try {
-      this.tasks = JSON.parse(txt) as TaskRec[];
-    } catch (e) {
-      this.tasks = [];
+    this.queue = [];
+    this.restartedTaskIds = [];
+    this.activeTaskId = '';
+    this.busy = false;
+    this.taskType = '';
+    for (let i = 0; i < this.tasks.length; i++) {
+      const t = this.tasks[i];
+      if (t.state === DownloadTaskState.Paused || t.status.indexOf('已中断（应用重启）') >= 0) {
+        this.restartedTaskIds.push(t.id);
+      }
     }
   }
 
   private persistTasks(): void {
-    this.writeText('tasks.json', JSON.stringify(this.tasks));
+    this.writeText('tasks.json', this.store.serialize());
   }
 
   private callBridge(name: string, argsJson: string): string {
-    const raw = linkdown.invoke('call', '{"name":' + JSON.stringify(name) + ',"args":' + argsJson + '}');
-    const reply = JSON.parse(raw) as CallReply;
-    if (!reply.ok) {
-      throw new Error(reply.error ?? '接口调用失败');
-    }
-    if (reply.result === undefined || reply.result === null) {
-      return '';
-    }
-    return String(reply.result);
+    return this.bridge.callText(name, argsJson);
   }
 
   private loadHistory(): void {
@@ -1121,8 +1441,8 @@ struct Index {
   }
 
   private reparseRecord(rec: ParseRec): void {
-    if (this.busy) {
-      this.status = '已有任务进行中，请稍候再试';
+    if (this.parsing) {
+      this.status = '当前链接仍在解析，请稍候再试';
       this.page = 'home';
       return;
     }
@@ -1264,8 +1584,8 @@ struct Index {
     return arr;
   }
 
-  private recentTasks(): TaskRec[] {
-    return this.tasks.slice(0, 6);
+  private recentTasks(): DownloadTask[] {
+    return this.store.recent(6);
   }
 
   private metaLine(info: VideoInfo): string {
@@ -1281,7 +1601,7 @@ struct Index {
     Row() {
       Text(this.page === 'home' ? '☰' : '‹')
         .fontSize(26)
-        .fontColor('#344054')
+        .fontColor($r('app.color.ds_text_secondary'))
         .width(44)
         .height(44)
         .textAlign(TextAlign.Center)
@@ -1295,19 +1615,19 @@ struct Index {
       Text(this.pageTitle())
         .fontSize(19)
         .fontWeight(FontWeight.Bold)
-        .fontColor('#101828')
+        .fontColor($r('app.color.ds_text_primary'))
         .layoutWeight(1)
         .maxLines(1)
       if (this.page === 'home') {
         Row({ space: 4 }) {
-          if (this.busy) {
+          if (this.busy || this.parsing || this.queuedCount() > 0) {
             Text('●')
               .fontSize(9)
-              .fontColor('#F79009')
+              .fontColor($r('app.color.ds_warning_text'))
           }
           Text('任务')
             .fontSize(13)
-            .fontColor('#344054')
+            .fontColor($r('app.color.ds_text_secondary'))
             .padding({ left: 10, right: 4, top: 8, bottom: 8 })
             .onClick(() => {
               this.page = 'tasks';
@@ -1318,7 +1638,7 @@ struct Index {
     .width('100%')
     .height(56)
     .padding({ left: 8, right: 12 })
-    .backgroundColor('#FFFFFF')
+    .backgroundColor($r('app.color.ds_card_bg'))
   }
 
   @Builder
@@ -1326,8 +1646,8 @@ struct Index {
     Text(label)
       .fontSize(15)
       .fontWeight(this.page === target ? FontWeight.Medium : FontWeight.Normal)
-      .fontColor(this.page === target ? '#2F6FED' : '#101828')
-      .backgroundColor(this.page === target ? '#EEF4FF' : '#FFFFFF')
+      .fontColor(this.page === target ? $r('app.color.ds_primary_text') : $r('app.color.ds_text_primary'))
+      .backgroundColor(this.page === target ? $r('app.color.ds_selected_bg') : $r('app.color.ds_card_bg'))
       .borderRadius(10)
       .padding({ left: 12, right: 12, top: 10, bottom: 10 })
       .width('100%')
@@ -1347,11 +1667,11 @@ struct Index {
         Text('链接解析下载器')
           .fontSize(20)
           .fontWeight(FontWeight.Bold)
-          .fontColor('#101828')
+          .fontColor($r('app.color.ds_text_primary'))
           .layoutWeight(1)
         Text('搜索')
           .fontSize(12)
-          .fontColor('#667085')
+          .fontColor($r('app.color.ds_text_body'))
           .padding(6)
           .onClick(() => {
             this.page = 'history';
@@ -1373,19 +1693,19 @@ struct Index {
           if (this.visibleSections('video').length > 0) {
             Text('视频分区')
               .fontSize(11)
-              .fontColor('#98A2B3')
+              .fontColor($r('app.color.ds_text_muted'))
               .width('100%')
               .padding({ left: 8, top: 4, bottom: 4 })
             ForEach(this.visibleSections('video'), (s: SectionRec) => {
               Row() {
                 Text(s.name ?? '未命名分区')
                   .fontSize(14)
-                  .fontColor('#344054')
+                  .fontColor($r('app.color.ds_text_secondary'))
                   .layoutWeight(1)
                   .maxLines(1)
                 Text((s.count ?? 0).toString())
                   .fontSize(11)
-                  .fontColor('#98A2B3')
+                  .fontColor($r('app.color.ds_text_muted'))
               }
               .width('100%')
               .padding({ left: 12, right: 12, top: 8, bottom: 8 })
@@ -1398,19 +1718,19 @@ struct Index {
           if (this.visibleSections('pan').length > 0) {
             Text('网盘分区')
               .fontSize(11)
-              .fontColor('#98A2B3')
+              .fontColor($r('app.color.ds_text_muted'))
               .width('100%')
               .padding({ left: 8, top: 4, bottom: 4 })
             ForEach(this.visibleSections('pan'), (s: SectionRec) => {
               Row() {
                 Text(s.name ?? '未命名分区')
                   .fontSize(14)
-                  .fontColor('#344054')
+                  .fontColor($r('app.color.ds_text_secondary'))
                   .layoutWeight(1)
                   .maxLines(1)
                 Text((s.count ?? 0).toString())
                   .fontSize(11)
-                  .fontColor('#98A2B3')
+                  .fontColor($r('app.color.ds_text_muted'))
               }
               .width('100%')
               .padding({ left: 12, right: 12, top: 8, bottom: 8 })
@@ -1423,20 +1743,20 @@ struct Index {
           Divider().margin({ top: 6, bottom: 6 })
           Text('最近下载')
             .fontSize(11)
-            .fontColor('#98A2B3')
+            .fontColor($r('app.color.ds_text_muted'))
             .width('100%')
             .padding({ left: 8, bottom: 4 })
           if (this.tasks.length === 0) {
             Text('下载好的视频会出现在这里')
               .fontSize(12)
-              .fontColor('#98A2B3')
+              .fontColor($r('app.color.ds_text_muted'))
               .width('100%')
               .padding({ left: 12, top: 6, bottom: 6 })
           }
-          ForEach(this.recentTasks(), (t: TaskRec) => {
+          ForEach(this.recentTasks(), (t: DownloadTask) => {
             Text(t.title)
               .fontSize(13)
-              .fontColor('#344054')
+              .fontColor($r('app.color.ds_text_secondary'))
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .width('100%')
@@ -1448,7 +1768,7 @@ struct Index {
                 this.drawerOpen = false;
                 this.status = '最近下载：' + t.title;
               })
-          }, (t: TaskRec, i: number) => t.time.toString() + i)
+          }, (t: DownloadTask) => t.id)
         }
         .width('100%')
       }
@@ -1459,15 +1779,15 @@ struct Index {
       Button('解析新链接')
         .width('100%')
         .height(44)
-        .backgroundColor('#2F6FED')
-        .enabled(!this.busy)
+        .backgroundColor($r('app.color.ds_button'))
+        .enabled(!this.parsing)
         .onClick(() => {
           this.newSession();
         })
     }
     .width('84%')
     .height('100%')
-    .backgroundColor('#FFFFFF')
+    .backgroundColor($r('app.color.ds_card_bg'))
     .padding({ left: 14, right: 14, top: 24, bottom: 14 })
   }
 
@@ -1481,19 +1801,19 @@ struct Index {
             .height(64)
             .objectFit(ImageFit.Cover)
             .borderRadius(8)
-            .backgroundColor('#F2F4F7')
+            .backgroundColor($r('app.color.ds_chip_bg'))
         }
         Column({ space: 5 }) {
           Text(info.title ?? '未命名')
             .fontSize(15)
             .fontWeight(FontWeight.Medium)
-            .fontColor('#101828')
+            .fontColor($r('app.color.ds_text_primary'))
             .width('100%')
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
           Text(this.metaLine(info))
             .fontSize(12)
-            .fontColor('#667085')
+            .fontColor($r('app.color.ds_text_body'))
             .width('100%')
             .maxLines(2)
         }
@@ -1504,13 +1824,13 @@ struct Index {
       if ((info.notice ?? '').length > 0) {
         Text(info.notice ?? '')
           .fontSize(11)
-          .fontColor('#B54708')
+          .fontColor($r('app.color.ds_warning_text'))
           .width('100%')
       }
       if ((info.subs ?? []).length > 0) {
         Text('字幕：' + (info.subs ?? []).join('、'))
           .fontSize(11)
-          .fontColor('#2F6FED')
+          .fontColor($r('app.color.ds_primary_text'))
           .width('100%')
       }
       if (info.collection || (info.thumbnail ?? '').length > 0) {
@@ -1519,8 +1839,8 @@ struct Index {
             Button('保存封面')
               .height(32)
               .fontSize(12)
-              .backgroundColor('#F2F4F7')
-              .fontColor('#344054')
+              .backgroundColor($r('app.color.ds_chip_bg'))
+              .fontColor($r('app.color.ds_text_secondary'))
               .onClick(() => {
                 this.saveCover(info);
               })
@@ -1529,8 +1849,8 @@ struct Index {
             Button('选集：' + this.collectionSummary(info))
               .height(32)
               .fontSize(12)
-              .backgroundColor('#EEF4FF')
-              .fontColor('#1D4ED8')
+              .backgroundColor($r('app.color.ds_selected_bg'))
+              .fontColor($r('app.color.ds_primary_text'))
               .onClick(() => {
                 this.openCollection(info);
               })
@@ -1550,8 +1870,8 @@ struct Index {
         Button('下载')
           .height(40)
           .fontSize(14)
-          .backgroundColor('#2F6FED')
-          .enabled(!this.busy)
+          .backgroundColor($r('app.color.ds_button'))
+          .enabled(!this.parsing)
           .onClick(() => {
             this.startDownload(info, this.selIndices[cardIndex] ?? 0);
           })
@@ -1561,7 +1881,7 @@ struct Index {
     .width('100%')
     .padding(12)
     .borderRadius(14)
-    .backgroundColor('#FFFFFF')
+    .backgroundColor($r('app.color.ds_card_bg'))
   }
 
   @Builder
@@ -1571,12 +1891,12 @@ struct Index {
         Text(this.greeting())
           .fontSize(24)
           .fontWeight(FontWeight.Bold)
-          .fontColor('#101828')
+          .fontColor($r('app.color.ds_text_primary'))
           .width('100%')
           .padding({ top: 24 })
         Text('粘贴视频、网盘或分享链接，解析后选择清晰度下载。')
           .fontSize(13)
-          .fontColor('#667085')
+          .fontColor($r('app.color.ds_text_body'))
           .width('100%')
       }
       .width('100%')
@@ -1586,30 +1906,30 @@ struct Index {
     Column({ space: 6 }) {
       Text(this.status)
         .fontSize(13)
-        .fontColor('#344054')
+        .fontColor($r('app.color.ds_text_secondary'))
         .width('100%')
       if (this.progressText.length > 0 && this.busy) {
         Text(this.progressText)
           .fontSize(11)
-          .fontColor('#475467')
+          .fontColor($r('app.color.ds_text_tertiary'))
           .width('100%')
       }
       if (this.busy && this.taskType === 'download') {
         Progress({ value: this.progress, total: 100, type: ProgressType.Linear })
           .width('100%')
-          .color('#2F6FED')
+          .color($r('app.color.ds_primary'))
       }
       if (this.note.length > 0) {
         Text('说明：' + this.note)
           .fontSize(11)
-          .fontColor('#B54708')
+          .fontColor($r('app.color.ds_warning_text'))
           .width('100%')
       }
     }
     .width('100%')
     .padding(12)
     .borderRadius(12)
-    .backgroundColor('#FFFFFF')
+    .backgroundColor($r('app.color.ds_card_bg'))
 
     if (this.playlistData) {
       Row({ space: 10 }) {
@@ -1617,22 +1937,22 @@ struct Index {
           Text('播放列表：' + (this.playlistData.title ?? this.playlistData.kind ?? '未命名'))
             .fontSize(14)
             .fontWeight(FontWeight.Medium)
-            .fontColor('#101828')
+            .fontColor($r('app.color.ds_text_primary'))
             .width('100%')
             .maxLines(2)
           Text((this.playlistData.platform ?? '') +
             ((this.playlistData.uploader ?? '').length > 0 ? ' · ' + (this.playlistData.uploader ?? '') : '') +
             ' · ' + ((this.playlistData.entries ?? []).length) + ' 个')
             .fontSize(11)
-            .fontColor('#667085')
+            .fontColor($r('app.color.ds_text_body'))
             .width('100%')
         }
         .layoutWeight(1)
         Button('选择视频')
           .height(36)
           .fontSize(12)
-          .backgroundColor('#2F6FED')
-          .fontColor('#FFFFFF')
+          .backgroundColor($r('app.color.ds_button'))
+          .fontColor($r('app.color.ds_on_primary'))
           .onClick(() => {
             const p = this.playlistData;
             if (p) {
@@ -1643,14 +1963,14 @@ struct Index {
       .width('100%')
       .padding(12)
       .borderRadius(12)
-      .backgroundColor('#EEF4FF')
+      .backgroundColor($r('app.color.ds_selected_bg'))
     }
 
     if (this.cards.length > 0) {
       Text('解析结果')
         .fontSize(16)
         .fontWeight(FontWeight.Medium)
-        .fontColor('#101828')
+        .fontColor($r('app.color.ds_text_primary'))
         .width('100%')
       ForEach(this.cards, (info: VideoInfo, cardIndex: number) => {
         this.videoCard(info, cardIndex)
@@ -1662,36 +1982,36 @@ struct Index {
         Text((this.lastTitle.length > 0 ? this.lastTitle : '下载结果'))
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
-          .fontColor('#101828')
+          .fontColor($r('app.color.ds_text_primary'))
           .width('100%')
         Text('保存位置：')
           .fontSize(11)
-          .fontColor('#667085')
+          .fontColor($r('app.color.ds_text_body'))
           .width('100%')
         ForEach(this.files, (path: string) => {
           Text(path)
             .fontSize(11)
-            .fontColor('#475467')
+            .fontColor($r('app.color.ds_text_tertiary'))
             .width('100%')
             .copyOption(CopyOptions.LocalDevice)
         }, (path: string, i: number) => path + i)
         if (this.subtitleFiles.length > 0) {
           Text('字幕文件：')
             .fontSize(11)
-            .fontColor('#667085')
+            .fontColor($r('app.color.ds_text_body'))
             .width('100%')
           ForEach(this.subtitleFiles, (sub: SubFile, subIndex: number) => {
             Row({ space: 6 }) {
               Text((sub.name ?? '字幕') + ' · ' + (sub.path ?? ''))
                 .fontSize(11)
-                .fontColor('#475467')
+                .fontColor($r('app.color.ds_text_tertiary'))
                 .layoutWeight(1)
                 .copyOption(CopyOptions.LocalDevice)
               Button('导出字幕')
                 .height(30)
                 .fontSize(11)
-                .backgroundColor('#EEF4FF')
-                .fontColor('#1D4ED8')
+                .backgroundColor($r('app.color.ds_selected_bg'))
+                .fontColor($r('app.color.ds_primary_text'))
                 .onClick(() => {
                   this.saveAs(sub.path ?? '',
                     this.lastTitle + ' ' + (sub.name ?? ('字幕 ' + (subIndex + 1).toString())));
@@ -1704,16 +2024,16 @@ struct Index {
           Button('播放')
             .height(34)
             .fontSize(12)
-            .backgroundColor('#2F6FED')
-            .fontColor('#FFFFFF')
+            .backgroundColor($r('app.color.ds_button'))
+            .fontColor($r('app.color.ds_on_primary'))
             .onClick(() => {
               this.playFile(this.files[0], this.lastTitle);
             })
           Button('导出 / 另存为')
             .height(34)
             .fontSize(12)
-            .backgroundColor('#EEF4FF')
-            .fontColor('#1D4ED8')
+            .backgroundColor($r('app.color.ds_selected_bg'))
+            .fontColor($r('app.color.ds_primary_text'))
             .onClick(() => {
               this.saveAs(this.files[0], this.lastTitle);
             })
@@ -1721,20 +2041,20 @@ struct Index {
         if (this.exportMsg.length > 0) {
           Text(this.exportMsg)
             .fontSize(11)
-            .fontColor('#344054')
+            .fontColor($r('app.color.ds_text_secondary'))
             .width('100%')
         }
       }
       .width('100%')
       .padding(12)
       .borderRadius(12)
-      .backgroundColor('#FFFFFF')
+      .backgroundColor($r('app.color.ds_card_bg'))
     }
 
     if (this.page === 'home') {
       Text('当前为功能迭代版：已接入解析下载、无损音视频合流、任务记录、历史记录、分享接收、设置与帮助页。网盘/Telegram/BT/登录/剪辑等能力仍在继续移植。')
         .fontSize(11)
-        .fontColor('#98A2B3')
+        .fontColor($r('app.color.ds_text_muted'))
         .width('100%')
         .padding({ top: 4, bottom: 8 })
     }
@@ -1744,11 +2064,12 @@ struct Index {
   composer() {
     Column({ space: 8 }) {
       TextInput({ placeholder: '粘贴视频、网盘或 Telegram 链接…', text: this.url })
+      .caretColor($r('app.color.ds_primary'))
         .height(48)
         .borderRadius(14)
-        .backgroundColor('#F7F8FA')
-        .border({ width: 1, color: '#E4E7EC' })
-        .enabled(!this.busy)
+        .backgroundColor($r('app.color.ds_page_bg'))
+        .border({ width: 1, color: $r('app.color.ds_divider') })
+        .enabled(!this.parsing)
         .onChange((value: string) => {
           this.url = value;
         })
@@ -1756,13 +2077,15 @@ struct Index {
         Button('粘贴')
           .height(36)
           .fontSize(12)
-          .backgroundColor('#F2F4F7')
-          .fontColor('#344054')
-          .enabled(!this.busy)
+          .backgroundColor($r('app.color.ds_chip_bg'))
+          .fontColor($r('app.color.ds_text_secondary'))
+          .enabled(!this.parsing)
           .onClick(() => {
             this.pasteAndParse();
           })
         Toggle({ type: ToggleType.Switch, isOn: this.wantSubs })
+        .selectedColor($r('app.color.ds_primary'))
+        .switchPointColor($r('app.color.ds_on_primary'))
           .width(40)
           .height(24)
           .onChange((isOn: boolean) => {
@@ -1770,23 +2093,33 @@ struct Index {
           })
         Text('字幕')
           .fontSize(12)
-          .fontColor('#667085')
+          .fontColor($r('app.color.ds_text_body'))
         Blank()
-        if (this.busy && this.taskType === 'download') {
-          Button('取消')
-            .height(38)
+        if (this.busy) {
+          Button('暂停')
+            .height(36)
             .fontSize(12)
-            .backgroundColor('#D92D20')
+            .padding({ left: 10, right: 10 })
+            .backgroundColor($r('app.color.ds_chip_bg'))
+            .fontColor($r('app.color.ds_primary_text'))
+            .onClick(() => {
+              this.pauseTask();
+            })
+          Button('取消')
+            .height(36)
+            .fontSize(12)
+            .padding({ left: 10, right: 10 })
+            .backgroundColor($r('app.color.ds_error_form'))
             .onClick(() => {
               this.cancelTask();
             })
         }
-        Button(this.busy && this.taskType === 'parse' ? '解析中…' : '解析')
+        Button(this.parsing ? '解析中…' : '解析')
           .height(40)
           .fontSize(14)
-          .padding({ left: 22, right: 22 })
-          .backgroundColor('#2F6FED')
-          .enabled(!this.busy)
+          .padding({ left: 16, right: 16 })
+          .backgroundColor($r('app.color.ds_button'))
+          .enabled(!this.parsing)
           .onClick(() => {
             this.extract();
           })
@@ -1795,17 +2128,18 @@ struct Index {
     }
     .width('100%')
     .padding({ left: 14, right: 14, top: 10, bottom: 12 })
-    .backgroundColor('#FFFFFF')
-    .border({ width: { top: 1 }, color: '#EAECF0' })
+    .backgroundColor($r('app.color.ds_card_bg'))
+    .border({ width: { top: 1 }, color: $r('app.color.ds_divider_soft') })
   }
 
   @Builder
   historyPage() {
     Row({ space: 8 }) {
       TextInput({ placeholder: '搜索标题或平台', text: this.historySearch })
+      .caretColor($r('app.color.ds_primary'))
         .height(42)
         .borderRadius(10)
-        .backgroundColor('#FFFFFF')
+        .backgroundColor($r('app.color.ds_card_bg'))
         .layoutWeight(1)
         .onChange((value: string) => {
           this.historySearch = value;
@@ -1816,7 +2150,7 @@ struct Index {
       Button('搜索')
         .height(42)
         .fontSize(13)
-        .backgroundColor('#2F6FED')
+        .backgroundColor($r('app.color.ds_button'))
         .onClick(() => {
           this.searchHistory();
         })
@@ -1826,7 +2160,7 @@ struct Index {
     Row({ space: 8 }) {
       Text('解析记录 ' + this.counts.all)
         .fontSize(13)
-        .fontColor(this.historyMode === 'parses' ? '#2F6FED' : '#667085')
+        .fontColor(this.historyMode === 'parses' ? $r('app.color.ds_primary_text') : $r('app.color.ds_text_body'))
         .fontWeight(this.historyMode === 'parses' ? FontWeight.Medium : FontWeight.Normal)
         .padding({ top: 8, bottom: 8, left: 4, right: 8 })
         .onClick(() => {
@@ -1835,7 +2169,7 @@ struct Index {
         })
       Text('已下载 ' + this.counts.downloads)
         .fontSize(13)
-        .fontColor(this.historyMode === 'downloads' ? '#2F6FED' : '#667085')
+        .fontColor(this.historyMode === 'downloads' ? $r('app.color.ds_primary_text') : $r('app.color.ds_text_body'))
         .fontWeight(this.historyMode === 'downloads' ? FontWeight.Medium : FontWeight.Normal)
         .padding({ top: 8, bottom: 8, left: 8, right: 8 })
         .onClick(() => {
@@ -1846,7 +2180,7 @@ struct Index {
       if (this.historySection >= 0) {
         Text('全部')
           .fontSize(12)
-          .fontColor('#2F6FED')
+          .fontColor($r('app.color.ds_primary_text'))
           .padding(8)
           .onClick(() => {
             this.historySection = -1;
@@ -1855,7 +2189,7 @@ struct Index {
       }
       Text('清空')
         .fontSize(12)
-        .fontColor('#D92D20')
+        .fontColor($r('app.color.ds_error_text'))
         .padding(8)
         .onClick(() => {
           AlertDialog.show({
@@ -1877,7 +2211,7 @@ struct Index {
       if (this.parseRecords.length === 0) {
         Text('还没有解析记录')
           .fontSize(13)
-          .fontColor('#98A2B3')
+          .fontColor($r('app.color.ds_text_muted'))
           .width('100%')
           .padding({ top: 30 })
           .textAlign(TextAlign.Center)
@@ -1887,14 +2221,14 @@ struct Index {
           Row({ space: 8 }) {
             Text(rec.title ?? '未命名')
               .fontSize(14)
-              .fontColor('#101828')
+              .fontColor($r('app.color.ds_text_primary'))
               .fontWeight(FontWeight.Medium)
               .layoutWeight(1)
               .maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
             Text('删除')
               .fontSize(11)
-              .fontColor('#98A2B3')
+              .fontColor($r('app.color.ds_text_muted'))
               .onClick(() => {
                 this.confirmDelete(true, rec.id, rec.title ?? '未命名');
               })
@@ -1903,13 +2237,13 @@ struct Index {
             ((rec.platform ?? '').length > 0 ? ' · ' + rec.platform : '') +
             ((rec.ts ?? 0) > 0 ? ' · ' + this.recordTime(rec.ts ?? 0) : ''))
             .fontSize(11)
-            .fontColor('#667085')
+            .fontColor($r('app.color.ds_text_body'))
             .width('100%')
         }
         .width('100%')
         .padding(12)
         .borderRadius(12)
-        .backgroundColor('#FFFFFF')
+        .backgroundColor($r('app.color.ds_card_bg'))
         .onClick(() => {
           this.reparseRecord(rec);
         })
@@ -1918,7 +2252,7 @@ struct Index {
       if (this.historyRecords.length === 0) {
         Text('还没有下载完成的视频')
           .fontSize(13)
-          .fontColor('#98A2B3')
+          .fontColor($r('app.color.ds_text_muted'))
           .width('100%')
           .padding({ top: 30 })
           .textAlign(TextAlign.Center)
@@ -1928,14 +2262,14 @@ struct Index {
           Row({ space: 8 }) {
             Text(rec.title ?? '未命名')
               .fontSize(14)
-              .fontColor('#101828')
+              .fontColor($r('app.color.ds_text_primary'))
               .fontWeight(FontWeight.Medium)
               .layoutWeight(1)
               .maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
             Text('删除')
               .fontSize(11)
-              .fontColor('#98A2B3')
+              .fontColor($r('app.color.ds_text_muted'))
               .onClick(() => {
                 this.confirmDelete(false, rec.id, rec.title ?? '未命名');
               })
@@ -1945,13 +2279,13 @@ struct Index {
             this.formatSize(rec.size ?? 0) +
             ((rec.ts ?? 0) > 0 ? ' · ' + this.recordTime(rec.ts ?? 0) : ''))
             .fontSize(11)
-            .fontColor('#667085')
+            .fontColor($r('app.color.ds_text_body'))
             .width('100%')
         }
         .width('100%')
         .padding(12)
         .borderRadius(12)
-        .backgroundColor('#FFFFFF')
+        .backgroundColor($r('app.color.ds_card_bg'))
         .onClick(() => {
           this.showHistoryDetail(rec);
         })
@@ -1964,87 +2298,169 @@ struct Index {
     if (this.tasks.length === 0 && !this.busy) {
       Text('还没有下载任务')
         .fontSize(13)
-        .fontColor('#98A2B3')
+        .fontColor($r('app.color.ds_text_muted'))
         .width('100%')
         .padding({ top: 30 })
         .textAlign(TextAlign.Center)
     }
     if (this.busy) {
       Column({ space: 6 }) {
-        Text(this.taskType === 'parse' ? '正在解析…' : '正在下载：' + (this.activeTitle.length > 0 ? this.activeTitle : '任务'))
+        Text('正在下载：' + (this.activeTitle.length > 0 ? this.activeTitle : '任务'))
           .fontSize(14)
-          .fontColor('#101828')
+          .fontColor($r('app.color.ds_text_primary'))
           .width('100%')
-        if (this.taskType === 'download') {
-          Progress({ value: this.progress, total: 100, type: ProgressType.Linear })
+        Progress({ value: this.progress, total: 100, type: ProgressType.Linear })
+          .width('100%')
+          .color($r('app.color.ds_primary'))
+        if (this.progressText.length > 0) {
+          Text(this.progressText)
+            .fontSize(11)
+            .fontColor($r('app.color.ds_text_body'))
             .width('100%')
-            .color('#2F6FED')
-          if (this.progressText.length > 0) {
-            Text(this.progressText)
-              .fontSize(11)
-              .fontColor('#667085')
-              .width('100%')
-          }
+        }
+        Row({ space: 8 }) {
+          Button('暂停')
+            .height(32)
+            .fontSize(11)
+            .backgroundColor($r('app.color.ds_selected_bg'))
+            .fontColor($r('app.color.ds_primary_text'))
+            .onClick(() => {
+              this.pauseTask();
+            })
+          Button('取消')
+            .height(32)
+            .fontSize(11)
+            .backgroundColor($r('app.color.ds_error_form'))
+            .onClick(() => {
+              this.cancelTask();
+            })
         }
       }
       .width('100%')
       .padding(12)
       .borderRadius(12)
-      .backgroundColor('#FFFFFF')
+      .backgroundColor($r('app.color.ds_card_bg'))
+    }
+    if (this.parsing) {
+      Text('正在解析新链接…（不影响后台下载）')
+        .fontSize(12)
+        .fontColor($r('app.color.ds_primary_text'))
+        .width('100%')
+        .padding(10)
+        .borderRadius(10)
+        .backgroundColor($r('app.color.ds_selected_bg'))
+    }
+    if (this.queuedCount() > 0) {
+      Text('队列中还有 ' + this.queuedCount().toString() + ' 个任务等待开始')
+        .fontSize(11)
+        .fontColor($r('app.color.ds_text_secondary'))
+        .width('100%')
     }
     if (this.exportMsg.length > 0) {
       Text(this.exportMsg)
         .fontSize(11)
-        .fontColor('#344054')
+        .fontColor($r('app.color.ds_text_secondary'))
         .width('100%')
     }
-    ForEach(this.tasks, (t: TaskRec, i: number) => {
+    ForEach(this.tasks, (t: DownloadTask, i: number) => {
       Column({ space: 4 }) {
         Row({ space: 8 }) {
           Text(t.title)
             .fontSize(14)
             .fontWeight(FontWeight.Medium)
-            .fontColor('#101828')
+            .fontColor($r('app.color.ds_text_primary'))
             .layoutWeight(1)
             .maxLines(2)
           Text(t.status)
             .fontSize(11)
-            .fontColor('#12B76A')
+            .fontColor(t.state === DownloadTaskState.Failed ? $r('app.color.ds_error_text') :
+              (t.state === DownloadTaskState.Completed ? $r('app.color.ds_success') :
+                $r('app.color.ds_primary_text')))
+        }
+        if (t.state !== DownloadTaskState.Completed && t.state !== DownloadTaskState.Failed &&
+          t.state !== DownloadTaskState.Cancelled) {
+          Progress({ value: t.progress, total: 100, type: ProgressType.Linear })
+            .width('100%')
+            .color($r('app.color.ds_primary'))
+          Text(t.downloadedBytes > 0 ?
+            (t.downloadedBytes / 1048576).toFixed(1) + ' MB' +
+              (t.totalBytes > 0 ? ' / ' + (t.totalBytes / 1048576).toFixed(1) + ' MB' : '') :
+            '等待开始')
+            .fontSize(11)
+            .fontColor($r('app.color.ds_text_muted'))
+            .width('100%')
         }
         Text(t.path)
           .fontSize(11)
-          .fontColor('#475467')
+          .fontColor($r('app.color.ds_text_tertiary'))
           .width('100%')
           .copyOption(CopyOptions.LocalDevice)
         Text(this.recordTime(t.time / 1000))
           .fontSize(11)
-          .fontColor('#98A2B3')
+          .fontColor($r('app.color.ds_text_muted'))
           .width('100%')
         Row({ space: 8 }) {
-          Button('播放')
-            .height(32)
-            .fontSize(11)
-            .backgroundColor('#2F6FED')
-            .fontColor('#FFFFFF')
-            .onClick(() => {
-              this.playFile(t.path, t.title);
-            })
-          Button('导出 / 另存为')
-            .height(32)
-            .fontSize(11)
-            .backgroundColor('#EEF4FF')
-            .fontColor('#1D4ED8')
-            .onClick(() => {
-              this.saveAs(t.path, t.title);
-            })
+          if (t.id === this.activeTaskId && this.busy) {
+            Button('暂停')
+              .height(32)
+              .fontSize(11)
+              .backgroundColor($r('app.color.ds_selected_bg'))
+              .fontColor($r('app.color.ds_primary_text'))
+              .onClick(() => {
+                this.pauseTask();
+              })
+            Button('取消')
+              .height(32)
+              .fontSize(11)
+              .backgroundColor($r('app.color.ds_error_form'))
+              .onClick(() => {
+                this.cancelTask();
+              })
+          } else if (t.state === DownloadTaskState.Queued) {
+            Button('取消排队')
+              .height(32)
+              .fontSize(11)
+              .backgroundColor($r('app.color.ds_error_form'))
+              .onClick(() => {
+                this.cancelQueuedTask(t);
+              })
+          } else if ((t.state === DownloadTaskState.Paused || t.state === DownloadTaskState.Failed ||
+            t.state === DownloadTaskState.Cancelled) &&
+            (t.sourceUrl.length > 0 || t.parseKey.length > 0)) {
+            Button(t.state === DownloadTaskState.Paused ? '继续' : '重试')
+              .height(32)
+              .fontSize(11)
+              .backgroundColor($r('app.color.ds_button'))
+              .fontColor($r('app.color.ds_on_primary'))
+              .onClick(() => {
+                this.resumeTask(t);
+              })
+          }
+          if (t.path.length > 0) {
+            Button('播放')
+              .height(32)
+              .fontSize(11)
+              .backgroundColor($r('app.color.ds_button'))
+              .fontColor($r('app.color.ds_on_primary'))
+              .onClick(() => {
+                this.playFile(t.path, t.title);
+              })
+            Button('导出 / 另存为')
+              .height(32)
+              .fontSize(11)
+              .backgroundColor($r('app.color.ds_selected_bg'))
+              .fontColor($r('app.color.ds_primary_text'))
+              .onClick(() => {
+                this.saveAs(t.path, t.title);
+              })
+          }
           Button('删除')
             .height(32)
             .fontSize(11)
-            .backgroundColor('#FEF3F2')
-            .fontColor('#B42318')
+            .backgroundColor($r('app.color.ds_error_bg_soft'))
+            .fontColor($r('app.color.ds_error_text'))
             .onClick(() => {
-              this.tasks.splice(i, 1);
-              this.persistTasks();
+              this.removeTask(i);
             })
         }
         if (t.subs && t.subs.length > 0) {
@@ -2052,13 +2468,13 @@ struct Index {
             Row({ space: 6 }) {
               Text('字幕 · ' + (sub.name ?? sub.lang ?? '字幕'))
                 .fontSize(11)
-                .fontColor('#667085')
+                .fontColor($r('app.color.ds_text_body'))
                 .layoutWeight(1)
               Button('导出字幕')
                 .height(28)
                 .fontSize(11)
-                .backgroundColor('#EEF4FF')
-                .fontColor('#1D4ED8')
+                .backgroundColor($r('app.color.ds_selected_bg'))
+                .fontColor($r('app.color.ds_primary_text'))
                 .onClick(() => {
                   this.saveAs(sub.path ?? '', t.title + ' ' + (sub.name ?? ('字幕 ' + (si + 1).toString())));
                 })
@@ -2070,17 +2486,16 @@ struct Index {
       .width('100%')
       .padding(12)
       .borderRadius(12)
-      .backgroundColor('#FFFFFF')
-    }, (t: TaskRec, i: number) => t.time.toString() + i)
+      .backgroundColor($r('app.color.ds_card_bg'))
+    }, (t: DownloadTask, i: number) => t.id + '|' + t.state + '|' + t.progress + '|' + t.status + '|' + t.downloadedBytes)
     if (this.tasks.length > 0) {
       Button('清空任务记录')
         .height(38)
         .fontSize(12)
-        .backgroundColor('#F2F4F7')
-        .fontColor('#344054')
+        .backgroundColor($r('app.color.ds_chip_bg'))
+        .fontColor($r('app.color.ds_text_secondary'))
         .onClick(() => {
-          this.tasks = [];
-          this.persistTasks();
+          this.clearTasks();
         })
     }
   }
@@ -2200,20 +2615,20 @@ struct Index {
       Column({ space: 8 }) {
         Text('B站登录（扫码）')
           .fontSize(14)
-          .fontColor('#101828')
+          .fontColor($r('app.color.ds_text_primary'))
           .width('100%')
         if (this.biliLoggedIn) {
           Text('已登录' + (this.biliName.length > 0 ? '：' + this.biliName : '') +
             (this.biliVip.length > 0 ? '（' + this.biliVip + '）' : '') +
             (this.biliOffline ? ' · 当前网络查询失败，暂按已登录处理' : ''))
             .fontSize(12)
-            .fontColor('#027A48')
+            .fontColor($r('app.color.ds_success_text'))
             .width('100%')
           Button('退出 B站登录')
             .height(34)
             .fontSize(12)
-            .backgroundColor('#FEF3F2')
-            .fontColor('#B42318')
+            .backgroundColor($r('app.color.ds_error_bg_soft'))
+            .fontColor($r('app.color.ds_error_text'))
             .onClick(() => {
               this.logoutBili();
             })
@@ -2221,27 +2636,27 @@ struct Index {
           Text(this.biliExpired ? 'B站登录已过期，请重新扫码。' :
             '扫码登录后可读取 UP 主投稿、收藏夹等需要账号的内容；二维码约几分钟内有效。')
             .fontSize(11)
-            .fontColor('#667085')
+            .fontColor($r('app.color.ds_text_body'))
             .width('100%')
           if (this.qrUri.length > 0) {
             Image(this.qrUri)
               .width(220)
               .height(220)
               .objectFit(ImageFit.Contain)
-              .backgroundColor('#FFFFFF')
+              .backgroundColor($r('app.color.ds_card_bg'))
           }
           if (this.qrMsg.length > 0) {
             Text(this.qrMsg)
               .fontSize(12)
-              .fontColor('#344054')
+              .fontColor($r('app.color.ds_text_secondary'))
               .width('100%')
           }
           Row({ space: 8 }) {
             Button(this.qrUri.length > 0 ? '刷新二维码' : '生成登录二维码')
               .height(34)
               .fontSize(12)
-              .backgroundColor('#EEF4FF')
-              .fontColor('#1D4ED8')
+              .backgroundColor($r('app.color.ds_selected_bg'))
+              .fontColor($r('app.color.ds_primary_text'))
               .onClick(() => {
                 this.startBiliQr();
               })
@@ -2249,8 +2664,8 @@ struct Index {
               Button('取消')
                 .height(34)
                 .fontSize(12)
-                .backgroundColor('#F2F4F7')
-                .fontColor('#344054')
+                .backgroundColor($r('app.color.ds_chip_bg'))
+                .fontColor($r('app.color.ds_text_secondary'))
                 .onClick(() => {
                   this.cancelQrLogin();
                 })
@@ -2261,22 +2676,22 @@ struct Index {
       .width('100%')
       .padding(12)
       .borderRadius(12)
-      .backgroundColor('#FFFFFF')
+      .backgroundColor($r('app.color.ds_card_bg'))
       Column({ space: 10 }) {
         Text('每个文件连接数')
           .fontSize(14)
-          .fontColor('#101828')
+          .fontColor($r('app.color.ds_text_primary'))
           .width('100%')
         Text('下载视频时同时用几条连接分段下载；越多一般越快，网络差或经常失败时调小。')
           .fontSize(11)
-          .fontColor('#98A2B3')
+          .fontColor($r('app.color.ds_text_muted'))
           .width('100%')
         Flex({ wrap: FlexWrap.Wrap }) {
           ForEach(this.connOptions, (n: number) => {
             Text(n.toString())
               .fontSize(12)
-              .fontColor(this.connections === n ? '#2F6FED' : '#344054')
-              .backgroundColor(this.connections === n ? '#EEF4FF' : '#F2F4F7')
+              .fontColor(this.connections === n ? $r('app.color.ds_primary_text') : $r('app.color.ds_text_secondary'))
+              .backgroundColor(this.connections === n ? $r('app.color.ds_selected_bg') : $r('app.color.ds_chip_bg'))
               .borderRadius(8)
               .padding({ left: 14, right: 14, top: 7, bottom: 7 })
               .margin({ right: 6, bottom: 4 })
@@ -2289,23 +2704,23 @@ struct Index {
       .width('100%')
       .padding(12)
       .borderRadius(12)
-      .backgroundColor('#FFFFFF')
+      .backgroundColor($r('app.color.ds_card_bg'))
 
       Column({ space: 10 }) {
         Text('编码偏好')
           .fontSize(14)
-          .fontColor('#101828')
+          .fontColor($r('app.color.ds_text_primary'))
           .width('100%')
         Text('兼容优先 H.264；体积优先 AV1 / H.265；画质优先码率；也可以指定编码。')
           .fontSize(11)
-          .fontColor('#98A2B3')
+          .fontColor($r('app.color.ds_text_muted'))
           .width('100%')
         Flex({ wrap: FlexWrap.Wrap }) {
           ForEach(this.codecLabels, (label: string, idx: number) => {
             Text(label)
               .fontSize(12)
-              .fontColor(this.codecPref === this.codecValues[idx] ? '#2F6FED' : '#344054')
-              .backgroundColor(this.codecPref === this.codecValues[idx] ? '#EEF4FF' : '#F2F4F7')
+              .fontColor(this.codecPref === this.codecValues[idx] ? $r('app.color.ds_primary_text') : $r('app.color.ds_text_secondary'))
+              .backgroundColor(this.codecPref === this.codecValues[idx] ? $r('app.color.ds_selected_bg') : $r('app.color.ds_chip_bg'))
               .borderRadius(8)
               .padding({ left: 12, right: 12, top: 7, bottom: 7 })
               .margin({ right: 6, bottom: 4 })
@@ -2318,19 +2733,21 @@ struct Index {
       .width('100%')
       .padding(12)
       .borderRadius(12)
-      .backgroundColor('#FFFFFF')
+      .backgroundColor($r('app.color.ds_card_bg'))
 
       Row({ space: 10 }) {
         Column({ space: 4 }) {
           Text('显示 HDR / 杜比视界版本')
             .fontSize(14)
-            .fontColor('#101828')
+            .fontColor($r('app.color.ds_text_primary'))
           Text('开启后清晰度列表会多出 HDR 等版本；对支持 HDR 的屏幕显示更鲜艳。')
             .fontSize(11)
-            .fontColor('#98A2B3')
+            .fontColor($r('app.color.ds_text_muted'))
         }
         .layoutWeight(1)
         Toggle({ type: ToggleType.Switch, isOn: this.showHdr })
+        .selectedColor($r('app.color.ds_primary'))
+        .switchPointColor($r('app.color.ds_on_primary'))
           .onChange((isOn: boolean) => {
             this.changeShowHdr(isOn);
           })
@@ -2338,19 +2755,21 @@ struct Index {
       .width('100%')
       .padding(12)
       .borderRadius(12)
-      .backgroundColor('#FFFFFF')
+      .backgroundColor($r('app.color.ds_card_bg'))
 
       Row({ space: 10 }) {
         Column({ space: 4 }) {
           Text('同时下载字幕')
             .fontSize(14)
-            .fontColor('#101828')
+            .fontColor($r('app.color.ds_text_primary'))
           Text('视频有中文或原语言字幕、歌曲有歌词时一起下载，存在「字幕」文件夹里。')
             .fontSize(11)
-            .fontColor('#98A2B3')
+            .fontColor($r('app.color.ds_text_muted'))
         }
         .layoutWeight(1)
         Toggle({ type: ToggleType.Switch, isOn: this.wantSubs })
+        .selectedColor($r('app.color.ds_primary'))
+        .switchPointColor($r('app.color.ds_on_primary'))
           .onChange((isOn: boolean) => {
             this.changeWantSubs(isOn);
           })
@@ -2358,11 +2777,40 @@ struct Index {
       .width('100%')
       .padding(12)
       .borderRadius(12)
-      .backgroundColor('#FFFFFF')
+      .backgroundColor($r('app.color.ds_card_bg'))
 
-      Text('原版的默认清晰度、仅音频、封面保存、弹幕版、主题与字号、文件保存目录、其他站点登录信息、内核更新、网盘与 Telegram 等设置仍在继续移植。')
+      Column({ space: 10 }) {
+        Text('外观')
+          .fontSize(14)
+          .fontColor($r('app.color.ds_text_primary'))
+          .width('100%')
+        Text('选择浅色、深色，或跟随系统外观自动切换。')
+          .fontSize(11)
+          .fontColor($r('app.color.ds_text_muted'))
+          .width('100%')
+        Flex({ wrap: FlexWrap.Wrap }) {
+          ForEach(THEME_CHOICES, (item: ThemeChoice) => {
+            Text(item.label)
+              .fontSize(12)
+              .fontColor(this.themeMode === item.value ? $r('app.color.ds_primary_text') : $r('app.color.ds_text_secondary'))
+              .backgroundColor(this.themeMode === item.value ? $r('app.color.ds_selected_bg') : $r('app.color.ds_chip_bg'))
+              .borderRadius(8)
+              .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+              .margin({ right: 6, bottom: 4 })
+              .onClick(() => {
+                this.changeTheme(item.value);
+              })
+          }, (item: ThemeChoice) => 'theme-' + item.value)
+        }
+      }
+      .width('100%')
+      .padding(12)
+      .borderRadius(12)
+      .backgroundColor($r('app.color.ds_card_bg'))
+
+      Text('原版的默认清晰度、仅音频、封面保存、弹幕版、字号、文件保存目录、其他站点登录信息、内核更新、网盘与 Telegram 等设置仍在继续移植。')
         .fontSize(11)
-        .fontColor('#98A2B3')
+        .fontColor($r('app.color.ds_text_muted'))
         .width('100%')
         .padding({ top: 4, bottom: 12 })
     }
@@ -2376,53 +2824,53 @@ struct Index {
         Text('基本使用')
           .fontSize(16)
           .fontWeight(FontWeight.Medium)
-          .fontColor('#101828')
+          .fontColor($r('app.color.ds_text_primary'))
           .width('100%')
         Text('1. 在首页粘贴视频或分享链接（或点「粘贴」读取剪贴板并解析）。')
           .fontSize(13)
-          .fontColor('#344054')
+          .fontColor($r('app.color.ds_text_secondary'))
           .width('100%')
         Text('2. 解析完成后，在卡片中通过清晰度下拉框选择视频/音频格式。')
           .fontSize(13)
-          .fontColor('#344054')
+          .fontColor($r('app.color.ds_text_secondary'))
           .width('100%')
         Text('3. 点击「下载」。分离的视频流和音频流会自动无损合并为 MP4。')
           .fontSize(13)
-          .fontColor('#344054')
+          .fontColor($r('app.color.ds_text_secondary'))
           .width('100%')
         Text('4. 下载完成的文件保存在应用沙箱中，可在「任务」或「历史记录」查看路径。')
           .fontSize(13)
-          .fontColor('#344054')
+          .fontColor($r('app.color.ds_text_secondary'))
           .width('100%')
       }
       .width('100%')
       .padding(12)
       .borderRadius(12)
-      .backgroundColor('#FFFFFF')
+      .backgroundColor($r('app.color.ds_card_bg'))
 
       Column({ space: 6 }) {
         Text('当前移植说明')
           .fontSize(16)
           .fontWeight(FontWeight.Medium)
-          .fontColor('#101828')
+          .fontColor($r('app.color.ds_text_primary'))
           .width('100%')
         Text('本版本是 HarmonyOS NEXT 原生应用，复用原版 Python 解析内核和 yt-dlp，界面使用 ArkUI 重写。')
           .fontSize(13)
-          .fontColor('#344054')
+          .fontColor($r('app.color.ds_text_secondary'))
           .width('100%')
         Text('已支持：链接解析、多清晰度选择、下载进度与取消、音视频无损合流、任务记录、历史记录、分区入口、设置、剪贴板解析。')
           .fontSize(13)
-          .fontColor('#344054')
+          .fontColor($r('app.color.ds_text_secondary'))
           .width('100%')
         Text('仍在移植：文件导出到相册/公共目录、网盘、Telegram、BT/磁力、站点登录与 Cookie 导入、评论/弹幕、剪辑/GIF、图文/小说/合集选集、封面、主题字号、内核更新与后台下载。')
           .fontSize(13)
-          .fontColor('#344054')
+          .fontColor($r('app.color.ds_text_secondary'))
           .width('100%')
       }
       .width('100%')
       .padding(12)
       .borderRadius(12)
-      .backgroundColor('#FFFFFF')
+      .backgroundColor($r('app.color.ds_card_bg'))
     }
     .width('100%')
   }
@@ -2491,7 +2939,7 @@ struct Index {
       }
       .width('100%')
       .height('100%')
-      .backgroundColor('#F7F8FA')
+      .backgroundColor($r('app.color.ds_page_bg'))
 
       if (this.drawerOpen) {
         Row() {
@@ -2513,14 +2961,14 @@ struct Index {
             Text(this.playingTitle)
               .fontSize(15)
               .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF')
+              .fontColor($r('app.color.ds_on_primary'))
               .layoutWeight(1)
               .maxLines(2)
             Button('关闭播放')
               .height(34)
               .fontSize(12)
-              .backgroundColor('#FFFFFF')
-              .fontColor('#101828')
+              .backgroundColor($r('app.color.ds_card_bg'))
+              .fontColor($r('app.color.ds_text_primary'))
               .onClick(() => {
                 this.playingUri = '';
                 this.playingTitle = '';
@@ -2536,13 +2984,13 @@ struct Index {
             .backgroundColor(Color.Black)
           Text('正在播放沙箱文件')
             .fontSize(11)
-            .fontColor('#D0D5DD')
+            .fontColor($r('app.color.ds_text_disabled'))
             .width('100%')
         }
         .width('100%')
         .height('100%')
         .padding({ left: 16, right: 16, top: 64, bottom: 16 })
-        .backgroundColor('#E6101828')
+        .backgroundColor($r('app.color.ds_scrim'))
       }
 
       if (this.collectionOpen) {
@@ -2552,20 +3000,20 @@ struct Index {
               Text(this.collectionTitle)
                 .fontSize(16)
                 .fontWeight(FontWeight.Medium)
-                .fontColor('#101828')
+                .fontColor($r('app.color.ds_text_primary'))
                 .width('100%')
                 .maxLines(2)
               Text(this.collectionSummaryText())
                 .fontSize(11)
-                .fontColor('#667085')
+                .fontColor($r('app.color.ds_text_body'))
                 .width('100%')
             }
             .layoutWeight(1)
             Button('关闭')
               .height(34)
               .fontSize(12)
-              .backgroundColor('#F2F4F7')
-              .fontColor('#344054')
+              .backgroundColor($r('app.color.ds_chip_bg'))
+              .fontColor($r('app.color.ds_text_secondary'))
               .onClick(() => {
                 this.collectionOpen = false;
                 this.collectionPosts = null;
@@ -2584,20 +3032,20 @@ struct Index {
                     Text((idx + 1) + '. ' + (entry.title ?? '未命名') +
                       ((idx === this.collectionCurrent) ? '（当前）' : ''))
                       .fontSize(13)
-                      .fontColor('#101828')
+                      .fontColor($r('app.color.ds_text_primary'))
                       .width('100%')
                       .maxLines(2)
                     Text((entry.duration ?? 0) > 0 ? this.formatDuration(entry.duration ?? 0) : '时长未知')
                       .fontSize(11)
-                      .fontColor('#98A2B3')
+                      .fontColor($r('app.color.ds_text_muted'))
                       .width('100%')
                   }
                   .layoutWeight(1)
                   Button('解析')
                     .height(32)
                     .fontSize(12)
-                    .backgroundColor('#2F6FED')
-                    .fontColor('#FFFFFF')
+                    .backgroundColor($r('app.color.ds_button'))
+                    .fontColor($r('app.color.ds_on_primary'))
                     .onClick(() => {
                       this.pickCollectionEntry(entry);
                     })
@@ -2605,7 +3053,7 @@ struct Index {
                 .width('100%')
                 .padding(12)
                 .borderRadius(12)
-                .backgroundColor('#FFFFFF')
+                .backgroundColor($r('app.color.ds_card_bg'))
               }
             }, (entry: CollectionEntry, idx: number) => (entry.url ?? '') + idx)
           }
@@ -2615,7 +3063,7 @@ struct Index {
           if (this.collectionNote.length > 0) {
             Text(this.collectionNote)
               .fontSize(12)
-              .fontColor('#475467')
+              .fontColor($r('app.color.ds_text_tertiary'))
               .width('100%')
           }
           if (this.collectionPosts !== null && (this.collectionPosts.next ?? 0) > 0 &&
@@ -2624,8 +3072,8 @@ struct Index {
               .height(40)
               .fontSize(13)
               .width('100%')
-              .backgroundColor(this.collectionLoading ? '#D0D5DD' : '#EEF4FF')
-              .fontColor('#1D4ED8')
+              .backgroundColor(this.collectionLoading ? $r('app.color.ds_disabled_bg') : $r('app.color.ds_selected_bg'))
+              .fontColor($r('app.color.ds_primary_text'))
               .enabled(!this.collectionLoading)
               .onClick(() => {
                 this.loadMorePlaylist();
@@ -2635,7 +3083,7 @@ struct Index {
         .width('100%')
         .height('100%')
         .padding({ left: 16, right: 16, top: 64, bottom: 16 })
-        .backgroundColor('#F7F8FA')
+        .backgroundColor($r('app.color.ds_page_bg'))
       }
     }
     .width('100%')

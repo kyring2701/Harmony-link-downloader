@@ -71,6 +71,11 @@ interface PanPersistedInfo {
   unfinished: boolean;
 }
 
+interface PanWebFailResult {
+  ok: boolean;
+  error: string;
+}
+
 interface XunleiSimpleResult {
   error?: string;
   status?: string;
@@ -221,6 +226,7 @@ struct Index {
   private rawInputText: string = '';
   private pan: PanService = new PanService();
   private panQrTimer: number = -1;
+  private panQrInFlight: string = '';
   private panInitializing: boolean = false;
   private panChildrenMap: Map<string, PanEntry[]> = new Map<string, PanEntry[]>();
   private panPersistedTotal: number = 0;
@@ -340,6 +346,10 @@ struct Index {
   }
 
   private poll(): void {
+    // 离开设置页后立即停止 B 站二维码轮询，避免后台同步 Python 网络请求阻塞主线程
+    if (this.page !== 'settings' && (this.qrTimer >= 0 || this.qrUri.length > 0 || this.qrMsg.length > 0)) {
+      this.cancelQrLogin();
+    }
     if (this.panReady || this.panInitializing) {
       this.pan.pumpEvents();
     }
@@ -724,7 +734,7 @@ struct Index {
     const hosts: string[] = [
       'mega.nz', 'mega.co.nz', 'pan.baidu.com', 'yun.baidu.com',
       '123pan.com', '123684.com', '123865.com', '123912.com', '123pan.cn',
-      'pan.quark.cn', 'drive.uc.cn', 'pan.xunlei.com', 'pikpak.com', 'mypikpak.com'
+      'pan.quark.cn', 'pikpak.com', 'mypikpak.com'
     ];
     for (let i = 0; i < hosts.length; i++) {
       if (lower.indexOf(hosts[i]) >= 0) {
@@ -775,7 +785,9 @@ struct Index {
       this.service.refreshBackground();
     };
     p.onXunleiWeb = (req: PanXunleiWeb) => {
-      this.handleXunleiWeb(req);
+      // 迅雷适配已移除；若收到原版引擎的事件直接回复失败，避免原版请求悬挂
+      const fail: PanWebFailResult = { ok: false, error: '迅雷适配已移除' };
+      this.pan.xunleiWebReply(req.id, fail);
     };
   }
 
@@ -937,7 +949,8 @@ struct Index {
     }
     try {
       const det: PanDetectResult = await this.pan.detect(raw);
-      this.panDetected = det.shares ?? [];
+      this.panDetected = (det.shares ?? []).filter((s: PanShareLink): boolean =>
+        s.provider !== 'uc' && s.provider !== 'xunlei');
       if (this.panDetected.length === 0) {
         this.panNotice = '未识别到可用的网盘、磁力或种子分享链接';
         this.page = 'pan';
@@ -1582,16 +1595,6 @@ struct Index {
       return;
     }
     this.clearPanQr();
-    if (a.provider === 'uc') {
-      // 原版 UC 网页登录：仅允许 drive.uc.cn，读取登录后的 __pus/__puus Cookie 交给引擎
-      this.openWebLogin('uc', a.providerName, 'https://drive.uc.cn/', 'uc');
-      return;
-    }
-    if (a.provider === 'xunlei') {
-      // 原版迅雷网页登录：在 ArkWeb 内打开官网，登录后把随机 profile 标识作为 token 交给引擎
-      this.openWebLogin('xunlei', a.providerName, 'https://pan.xunlei.com/', 'xunlei');
-      return;
-    }
     this.panLoginMsg = '正在获取 ' + a.providerName + ' 登录二维码…';
     try {
       const view: PanQRView = await this.pan.startQR(a.provider);
@@ -1607,7 +1610,12 @@ struct Index {
       if (authUrl.length > 0) {
         // PikPak 等需要在浏览器打开链接完成授权，链接由原版引擎给出
         if (a.provider === 'pikpak' && authUrl.length > 0) {
-          this.openWebLogin('pikpak', a.providerName, authUrl, 'pikpak');
+          // 仅打开授权页面，保留原版 qr id 以便自动轮询授权结果
+          this.panWebKind = 'pikpak';
+          this.panWebUrl = authUrl;
+          this.panWebMsg = '';
+          this.panWebOpen = true;
+          this.panLoginMsg = '请在授权页面完成登录';
           this.panNotice = '请在授权页面完成登录，完成后会自动返回';
         } else {
           this.panNotice = '请在浏览器打开授权链接，完成后回到此页';
@@ -1633,11 +1641,17 @@ struct Index {
   }
 
   private async panPollQr(): Promise<void> {
-    if (this.panQrProvider.length === 0 || this.panQrId.length === 0) {
+    if (this.panQrProvider.length === 0 || this.panQrId.length === 0 || this.panQrId === 'web') {
       return;
     }
     const provider = this.panQrProvider;
     const qrId = this.panQrId;
+    const flightKey = provider + '\n' + qrId;
+    if (this.panQrInFlight === flightKey) {
+      // 原版百度 pollQR 为约 30 秒长轮询，禁止定时器重入并发查询
+      return;
+    }
+    this.panQrInFlight = flightKey;
     try {
       const res: PanQRPoll = await this.pan.pollQR(provider, qrId);
       if (provider !== this.panQrProvider || qrId !== this.panQrId) {
@@ -1667,6 +1681,10 @@ struct Index {
     } catch (e) {
       const err = e as Error;
       this.panLoginMsg = '查询登录状态失败：' + (err.message ?? String(e));
+    } finally {
+      if (this.panQrInFlight === flightKey) {
+        this.panQrInFlight = '';
+      }
     }
   }
 
@@ -4046,7 +4064,7 @@ struct Index {
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.ds_text_primary'))
           .width('100%')
-        TextInput({ text: this.panLinkInput, placeholder: '粘贴 Mega / 百度 / 123 / 夸克 / UC / 迅雷 / PikPak 分享链接或磁力链接' })
+        TextInput({ text: this.panLinkInput, placeholder: '粘贴 Mega / 百度 / 123 / 夸克 / PikPak 分享链接或磁力链接' })
           .height(46)
           .fontSize(13)
           .backgroundColor($r('app.color.ds_input_bg'))
@@ -4862,6 +4880,10 @@ struct Index {
   }
 
   private pollBiliQr(): void {
+    if (this.page !== 'settings') {
+      this.stopQrTimer();
+      return;
+    }
     try {
       const reply = JSON.parse(this.callBridge('qr_poll', '{}')) as QrReply;
       const state = reply.status ?? 'error';
@@ -5546,8 +5568,7 @@ struct Index {
         Column({ space: 8 }) {
           Row({ space: 8 }) {
             Column({ space: 2 }) {
-              Text(this.panWebKind === 'pikpak' ? 'PikPak 授权登录' :
-                (this.panWebKind === 'xunlei' ? '迅雷网页登录' : 'UC 网页登录'))
+              Text('PikPak 授权登录')
                 .fontSize(15)
                 .fontWeight(FontWeight.Medium)
                 .fontColor($r('app.color.ds_text_primary'))
@@ -5655,32 +5676,6 @@ struct Index {
         .backgroundColor($r('app.color.ds_card_bg'))
       }
 
-      // 常驻隐藏 ArkWeb：承载原版迅雷网页请求（xunleiWeb 事件），不参与页面展示
-      Column() {
-        Web({ src: 'about:blank', controller: this.xunleiWeb })
-          .width(1)
-          .height(1)
-          .opacity(0.01)
-          .javaScriptAccess(true)
-          .domStorageAccess(true)
-          .fileAccess(false)
-          .onControllerAttached(() => {
-            this.xunleiWebAttached = true;
-            this.processXunleiQueue();
-          })
-          .onPageEnd((event) => {
-            this.onXunleiPageEnd(event.url);
-          })
-          .onErrorReceive((event) => {
-            if (event.request.isMainFrame()) {
-              this.onXunleiWebError();
-            }
-          })
-      }
-      .width(1)
-      .height(1)
-      .opacity(0.01)
-      .hitTestBehavior(HitTestMode.None)
     }
     .width('100%')
     .height('100%')

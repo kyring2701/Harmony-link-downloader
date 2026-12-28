@@ -280,7 +280,7 @@ export class PanService {
     try {
       const accs = await this.call('accounts', new Object(), 10000) as PanAccount[];
       if (Array.isArray(accs)) {
-        this.accounts = accs;
+        this.accounts = accs.filter((a: PanAccount): boolean => a.provider !== 'uc' && a.provider !== 'xunlei');
       }
     } catch (e) {
     }
@@ -563,7 +563,7 @@ export class PanService {
   async refreshAccounts(): Promise<PanAccount[]> {
     const res = await this.call('accounts', new Object(), 10000) as PanAccount[];
     if (Array.isArray(res)) {
-      this.accounts = res;
+      this.accounts = res.filter((a: PanAccount): boolean => a.provider !== 'uc' && a.provider !== 'xunlei');
       this.emitChanged();
     }
     return this.accounts;

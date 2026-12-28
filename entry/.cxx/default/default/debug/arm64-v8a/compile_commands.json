@@ -1,0 +1,14 @@
+[
+{
+  "directory": "/Users/jikaiyue/Documents/linkdown/entry/.cxx/default/default/debug/arm64-v8a",
+  "command": "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/native/llvm/bin/clang++ --target=aarch64-linux-ohos --gcc-toolchain=/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/native/llvm --sysroot=/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/native/sysroot -Dlinkdown_EXPORTS -I/Applications/DevEco-Studio.app/Contents/sdk/default/hms/native/sysroot/usr/include -I/Users/jikaiyue/Documents/linkdown/entry/src/main/cpp/include -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -fno-addrsig -Wa,--noexecstack -Wformat -Werror=format-security   -D__MUSL__ -O0 -g -fno-limit-debug-info  -std=gnu++17 -fPIC -o CMakeFiles/linkdown.dir/linkdown_napi.cpp.o -c /Users/jikaiyue/Documents/linkdown/entry/src/main/cpp/linkdown_napi.cpp",
+  "file": "/Users/jikaiyue/Documents/linkdown/entry/src/main/cpp/linkdown_napi.cpp",
+  "output": "CMakeFiles/linkdown.dir/linkdown_napi.cpp.o"
+},
+{
+  "directory": "/Users/jikaiyue/Documents/linkdown/entry/.cxx/default/default/debug/arm64-v8a",
+  "command": "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/native/llvm/bin/clang++ --target=aarch64-linux-ohos --gcc-toolchain=/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/native/llvm --sysroot=/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/native/sysroot -Dlinkdown_EXPORTS -I/Applications/DevEco-Studio.app/Contents/sdk/default/hms/native/sysroot/usr/include -I/Users/jikaiyue/Documents/linkdown/entry/src/main/cpp/include -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -fno-addrsig -Wa,--noexecstack -Wformat -Werror=format-security   -D__MUSL__ -O0 -g -fno-limit-debug-info  -std=gnu++17 -fPIC -o CMakeFiles/linkdown.dir/remux_napi.cpp.o -c /Users/jikaiyue/Documents/linkdown/entry/src/main/cpp/remux_napi.cpp",
+  "file": "/Users/jikaiyue/Documents/linkdown/entry/src/main/cpp/remux_napi.cpp",
+  "output": "CMakeFiles/linkdown.dir/remux_napi.cpp.o"
+}
+]

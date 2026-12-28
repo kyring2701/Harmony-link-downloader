@@ -1,0 +1,3 @@
+/Users/jikaiyue/Documents/linkdown/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/linkdown.dir
+/Users/jikaiyue/Documents/linkdown/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/edit_cache.dir
+/Users/jikaiyue/Documents/linkdown/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/rebuild_cache.dir

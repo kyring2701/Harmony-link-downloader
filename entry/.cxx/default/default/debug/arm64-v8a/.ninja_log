@@ -1,0 +1,5 @@
+# ninja log v7
+4	1027	1798444826919564612	CMakeFiles/linkdown.dir/linkdown_napi.cpp.o	ae422c6237911ca6
+922	1101	1798443702625533337	/Users/jikaiyue/Documents/linkdown/entry/build/default/intermediates/cmake/default/obj/arm64-v8a/liblinkdown.so	32b45f26bea68261
+4	1013	1798444826920052905	CMakeFiles/linkdown.dir/remux_napi.cpp.o	14be89c14b1a9ecc
+4	346	1798444843542323537	/Users/jikaiyue/Documents/linkdown/entry/build/default/intermediates/cmake/default/obj/arm64-v8a/liblinkdown.so	aeed08f4ac808240

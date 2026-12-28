@@ -65,3 +65,14 @@ pan/internal/provider/telegram/builtin/api.txt
 
 # 开发交接记录（本地用，含测试账号/链接说明）
 /开发交接/
+
+# HarmonyOS project
+.hvigor/
+build/
+entry/build/
+oh_modules/
+node_modules/
+local.properties
+*.log
+.DS_Store
+dist/

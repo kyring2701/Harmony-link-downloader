@@ -1,134 +1,161 @@
-# 链接解析下载器
+# HarmonyOS 链接解析下载器
 
-把分享链接粘贴进来，就能下载里面的视频、图片、小说和文件。抖音、B站、YouTube、X、Pixiv 等上千个网站，百度、夸克等网盘，还有磁力链接、Telegram 都行。
+这是 [MoyerZhang-Claude/link-downloader](https://github.com/MoyerZhang-Claude/link-downloader) 的 **HarmonyOS NEXT 原生移植开发版**。当前工程使用：
 
-免费、开源，有 Windows 电脑版和安卓版。使用前请先看 [使用条款与免责声明](#使用条款与免责声明)。
+- **ArkTS / ArkUI** — 原生界面与交互
+- **NAPI + C++** — 调用内嵌 Python 与系统媒体能力
+- **内嵌 CPython 3.12.16** — 直接复用上游 Python 解析/下载核心和 `android_bridge`
+- **yt-dlp 2026.12.12 + yt-dlp-ejs 0.9.0** — 站点解析
+- **HarmonyOS AVMuxer / AVDemuxer** — 原生的音视频无损合流
 
-**[下载最新版](https://github.com/MoyerZhang-Claude/link-downloader/releases/latest)** · [选安装包](#下载) · [三步上手](#三步上手) · [English](使用文档/English.md) · QQ 交流群 **1139904997**
+移植目标是尽量复用上游核心、逐步对齐原版的界面与功能，而不是重写站点解析器。当前是**开发版**，尚未达到与原版完全一致。
 
-| 想做什么 | 从这里开始 |
-| --- | --- |
-| 学会使用 | [新手帮助](使用文档/新手帮助.md) · [功能说明](使用文档/功能说明.md) · [网盘分享](使用文档/功能说明.md#网盘分享) · [识别二维码](使用文档/功能说明.md#二维码) · [AI 助手](使用文档/AI助手.md) |
-| 排查问题 | [解析失败](使用文档/新手帮助.md#解析失败怎么办) · [文件存在哪](使用文档/功能说明.md#文件存在哪) · [常见问题](使用文档/新手帮助.md#常见问题) · [反馈](#反馈和交流) |
-| 参与开发 | [本地启动](使用文档/开发说明.md#本地启动) · [目录结构](使用文档/开发说明.md#目录结构) · [自检和测试](使用文档/开发说明.md#自检和测试) · [Developer guide](使用文档/Development.md) |
+> 本仓库是上游的 fork，沿用 **GPL-3.0** 许可证。许可证与第三方声明见 [LICENSE](LICENSE) 和 [notices](notices)。
 
-## 社区移植
+## 当前进度
 
-感谢社区开发者为其他平台做的适配！本项目官方仍只维护 Windows 和 Android。
+已在 DevEco Studio（SDK API 26）的 arm64-v8a 模拟器（HarmonyOS 7.0.0 / 26.0.0）上验证以下能力：
 
-- macOS / iOS：[KlaraGraff](https://github.com/KlaraGraff/link-downloader)
-- macOS：[Mizar-Silexeth](https://github.com/Mizar-Silexeth/link-downloader-macos-overlay) · [MichaleMing](https://github.com/MichaleMing/link-downloader-macos)
-- iOS：[StarrySkyehk](https://github.com/StarrySkyehk/link-downloader-iOS) · [yiwusanba](https://github.com/yiwusanba/Link-downloader-iOS)
-- Linux：[wentlwr](https://github.com/wentlwr/link-downloader-linux)（源码移植版）
+### 解析、下载与合流
 
-以上版本由各自开发者独立维护，未经过本项目实机验证。安装说明和问题反馈请以对应仓库为准。
+- 解析 B 站视频，列出清晰度、编码与音频选项；解析卡片提供清晰度下拉选择。
+- 下载完成后，对分离的视频/音频流由原生 `AVMuxer` 按时间戳做**无损流拷贝合流**，输出 `merged.mp4`，不需要重新编码，也不依赖 FFmpeg 可执行文件。
+- 已验证 B 站视频（含 6P 分 P、3:32 合流视频）解析、下载、合流与带声音播放。
+- 支持粘贴链接解析、下载进度、取消下载。
+- 解析结果会保存到解析历史；下载完成后会写入已下载历史。
 
-![电脑版界面](界面设计/电脑版界面预览.png)
+### 下载与历史管理
 
-电脑版可以一次解析多条链接，逐个选画质，也可以全部下载。
+- 任务页：任务项支持本地播放、导出/另存为、关联字幕导出和单项删除，另有清空全部任务记录；任务记录持久化。
+- 历史页：解析记录 / 已下载记录切换、搜索、按上游分区筛选、删除单条记录、清空记录。
+- 导出 / 另存为：调用系统文件保存选择器（`DocumentViewPicker`）把沙箱中的成片、字幕或封面复制到用户选择的位置。
 
-<p>
-  <img src="界面设计/安卓版界面预览.png" width="44%" alt="安卓版侧栏，下载、历史记录和视频分区">
-  <img src="界面设计/安卓版网盘分区.png" width="44%" alt="安卓版侧栏下方的网盘、Telegram 和 BT 种子分区">
-</p>
+### 播放与选集
 
-安卓版打开左侧菜单可以查看下载和历史记录。往下滑能找到各个网盘、Telegram 和 BT 种子。
+- 下载结果、任务页和历史详情可打开内嵌 `Video` 播放器播放沙箱成片，支持原生进度、暂停/播放和全屏控件。
+- 解析结果为合集/分 P 时显示“选集”入口，通过 `collection_entries` 懒加载列表，可切换到所选分 P 重新解析。
+- 顶层播放列表（如 B 站合集）解析后自动打开选集面板，并保留“播放列表”卡片可再次打开。
+- UP 主主页等带 `posts` 的播放列表支持“加载更多”，通过 `collection_more` 增量追加并保留已加载条目；已显示“已加载 / 共 N 个”。未登录时点击会显示上游的登录提示。登录后实际翻页尚未验证。
 
-## 下载
+### 首页、设置与系统集成
 
-打开 [发布页](https://github.com/MoyerZhang-Claude/link-downloader/releases/latest)，在最下面的 Assets 里选一个文件（x.x.x 是版本号；里面的「Source code」是源代码，不用下）：
+- 首页：链接输入框、粘贴按钮、卡片式结果、下载按钮、状态提示，底部固定输入区（下载中可取消）。
+- 抽屉导航：下载、历史记录、设置、新手帮助、上游分区、最近任务。
+- 设置页：每个文件连接数、编码偏好（兼容/体积/画质/H.264/H.265/AV1/VP9）、显示 HDR/杜比视界版本、同时下载字幕；配置持久化。
+- B 站扫码登录卡：支持生成并显示二维码、轮询等待/扫码状态、刷新二维码、取消和退出登录入口。已实测二维码生成与显示、等待轮询、取消恢复；因没有可扫码的 B 站账号，**登录成功态、退出登录和登录后 UP 主投稿分页尚未真机走通**。
+- 封面保存：解析卡片支持通过上游 `cover(key, out_dir)` 获取封面并导出 JPG（已用 B 站视频实测）。
+- 字幕文件：下载时会把上游返回的 SRT 字幕（路径/语言/名称）记录到结果卡片与任务记录，可逐个导出（已用 TED 演讲实测简中、英文字幕随视频下载并导出）。
+- 分享接收：声明 `ohos.want.action.sendData` + `text/plain`，冷启动（`onCreate`）和热启动（`onNewWant`）均从 Want 参数/URI 提取首个 HTTP 链接，自动填入首页并解析；已验证带标题与尾随中文的分享文本。
 
-| 你用的是 | 下载这个 | 怎么装 |
+## 界面截图
+
+| 首页 | 本地播放 | 选集 |
 | --- | --- | --- |
-| Windows 10 / 11 电脑（推荐） | `LinkDownloader-x.x.x-windows-setup.exe` | 双击安装，不需要管理员权限。装好后从桌面或开始菜单打开「链接解析下载器」 |
-| Windows 电脑，不想安装 | `LinkDownloader-x.x.x-windows.zip` | **解压整个文件夹**，双击里面的 `LinkDownloader.exe` |
-| 安卓手机（安卓 10 或更新的 64 位手机，近几年的都行；纯血鸿蒙装不了） | `LinkDownloader-x.x.x-android.apk` | 下好以后点开安装。第一次会提示不允许安装未知应用：点「设置」，打开允许，再返回接着装 |
+| ![首页](docs/screenshot.jpg) | ![本地播放](docs/playback.jpg) | ![选集列表](docs/collection.jpg) |
 
-- **升级**：有新版本时软件里会提示，点一下就能下载安装。安装包直接装在旧版上面就行；免安装版解压成一个新的文件夹来用。设置、登录、历史记录都还在。
-- **GitHub 下载慢、下不动**：发布页的更新说明开头有镜像下载地址，软件的更新窗口里也有「用镜像下载」。
+更多截图：[播放列表](docs/playlist.jpg)、[扫码登录界面](docs/qr-login.jpg)。
 
-## 三步上手
+## 架构
 
-1. **复制链接**时，打开想下载的作品或文件，点「分享 → 复制链接」，也可以直接复制浏览器地址栏的网址。想批量挑选作品，可以复制 B站、抖音或 Pixiv 的作者主页链接。复制到的是一整段话也没关系，软件会自己找出里面的链接。
-2. **粘贴**：电脑版粘贴到首页的输入框，按 Enter；手机版点输入框右下角的圆按钮（剪贴板图标）。手机上也可以不复制，点「分享」，直接选「链接解析下载器」（有的手机上写的是「解析下载」）。
-3. **下载**：几秒后出来一张卡片（这一步叫「解析」）。视频选好清晰度，网盘和种子勾选要的文件，点「下载」。下好的文件在「下载」文件夹里的「链接解析下载器」，手机上的图片在相册里。
+```
+ArkUI 页面（entry/src/main/ets/pages/Index.ets）
+  └─ NAPI 模块 linkdown（cpp/linkdown_napi.cpp、cpp/remux_napi.cpp）
+       ├─ 内嵌 CPython 3.12.16（libpython3.12.so.1.0）
+       │    └─ python/bridge.py → 上游 android_bridge → upstream app.core → yt-dlp
+       └─ HarmonyOS AVMuxer / AVDemuxer
+            └─ 按时间戳读取两条流的样本并无损写入 MP4 容器
+```
 
-一次可以粘贴很多条，视频、网盘混在一起也行。没下完就关掉软件的，下次打开可以接着下：视频到「下载」页点「全部继续」，网盘、种子会自动继续。
+### 运行库打包方式
 
-## 支持哪些网站和网盘
+- `entry/libs/arm64-v8a/`：`libpython3.12.so.1.0`、OpenSSL、FFI 以及 CPython 的 `lib-dynload/*.so`。
+  - 鸿蒙沙箱内无法解压后 `dlopen` 应用目录中的 `.so`，因此扩展模块随 HAP 放在 `libs` 目录。
+- `entry/src/main/resources/rawfile/python312.zip`：CPython 标准库、yt-dlp、原项目 Python 包和 `bridge.py`。
+  - 首次启动解压到应用 `filesDir/python`，用 `.rev` 版本号避免重复解压。
+- `linkdown_napi.cpp`
+  - 提供 `init` 和 `invoke`。
+  - 用 `dladdr` 定位模块所在目录并加入 `PYTHONPATH`。
+  - 初始化前把 `libpython3.12.so.1.0` 等依赖提升到全局符号表。
+- `python/bridge.py`
+  - ArkTS 与上游 `android_bridge` 之间的轻量适配层。
+  - 通过后台线程和事件队列工作，ArkUI 轮询进度/结果。
+- `remux_napi.cpp`
+  - 提供 `remux(video, audio, out)`：AVDemuxer 读取视频/音频流，AVMuxer 按 PTS 交错写入。
+  - 当前只支持 MP4 容器与流拷贝；失败时保留分离的原始文件。
 
-| 类型 | 支持 | 要登录吗 |
-| --- | --- | --- |
-| 视频 | 抖音、快手、微信视频号、B站、YouTube、X（推特）、TikTok、小红书、Instagram、微博等上千个网站 | 大多不用。B站 4K 等画质要登录大会员账号；视频号要登录一次腾讯元宝，借它的网页来解析（[怎么做](使用文档/新手帮助.md#微信视频号)） |
-| 图文帖 | 抖音图文、小红书笔记、X 多图推文、Instagram 图片帖、B站 动态和专栏里的图片。粘贴 B站 UP 主主页可以批量选择图文投稿 | 大多不用 |
-| [Pixiv](使用文档/功能说明.md#pixiv) | 插画和漫画可选页保存原图，公开免费的小说可存成单篇或整本 TXT。粘贴作者主页可以批量选择作品、精选和公开收藏 | 要在软件里登录。自己的主页还可选私密收藏的画作和小说 |
-| 音乐 | 汽水音乐的单曲。要会员才能听的歌，只有一段试听 | 不用 |
-| 网盘分享 | 百度网盘、夸克网盘、123云盘、UC网盘、迅雷云盘、Mega、PikPak | 百度、夸克、123 扫码登录。UC 可扫码或在官网登录，迅雷在官网登录。Mega 不用登录。PikPak 的图片、音频、两分钟以内的视频可直接下载 |
-| 磁力链接、种子 | 本机 BT 支持磁链和 `.torrent` 文件。磁链也能交给迅雷云盘或其他应用 | 本机 BT 不用，迅雷云盘需要登录 |
-| Telegram | 频道、群组、私聊、机器人和收藏夹里的图片、动图、音视频及文件 | 要。一对一私聊从「+ → 我的 Telegram 对话 → 私聊」打开 |
-| 其它网站 | 把播放视频的那一页的网址粘贴进来，软件自己从网页里找视频 | 大多不用，有的网站要 |
+## 构建与运行
 
-[2.9.8 更新说明](发布说明/2.9.8.md) · [Pixiv](使用文档/功能说明.md#pixiv) · [磁链用迅雷云盘](使用文档/功能说明.md#磁力链接和种子) · [网盘登录与临时转存](使用文档/功能说明.md#网盘分享) · [Telegram 私聊与附件](使用文档/功能说明.md#telegram) · [评论区和楼中楼](使用文档/功能说明.md#评论区)
+### 环境
 
-- YouTube、X、TikTok、Instagram、Telegram、Mega、PikPak 在国内要开代理（VPN）才能用。
-- **下不了的**：加了版权保护（DRM）的内容，比如 Netflix、爱奇艺、腾讯视频、优酷的会员片；还有你的账号本来就看不了的内容。
+- macOS
+- DevEco Studio（默认路径 `/Applications/DevEco-Studio.app`）
+- HarmonyOS SDK API 26、ohpm、Node.js（随 DevEco 自带）
 
-除了下载整个视频，还能只下其中一段、只要音频、一次下整个合集、从抖音作者主页里挑着下，顺便存下字幕和封面；B站的弹幕，B站、YouTube、抖音的评论区也能存，电脑版还能录直播。每个功能怎么用，见 [功能说明](使用文档/功能说明.md)。
+### 构建 HAP
 
-电脑版可以接到 Codex、Claude Code 里，把链接发给 AI，点一下弹出来的选项就能下载，见 [AI 助手](使用文档/AI助手.md)。
+```bash
+tools/build_hap.sh
+```
 
-## 常见问题
+脚本依次完成依赖安装、`hvigorw` 构建和 HAP 打包。当前环境的 hvigor 打包进程找不到系统 Java，脚本会在 native/ArkTS 编译成功后用 DevEco 自带 JBR 调用 SDK 的 `app_packing_tool.jar` 生成 HAP。
 
-**解析失败怎么办？** 看卡片上的红字和下面那一行，写着原因和做法，旁边一般就有按钮。[对着红字找做法 →](使用文档/新手帮助.md#解析失败怎么办)
+构建产物：
 
-**提示「连不上 YouTube / X」？** 国外的网站要先打开代理软件的「系统代理」（手机打开 VPN），再点「重试」。只在浏览器里装代理插件不行。[详细 →](使用文档/新手帮助.md#提示连不上-youtube--x网络连接失败)
+```
+entry/build/default/outputs/default/entry-default-unsigned.hap
+```
 
-**明明登录过，为什么还说要登录？** 浏览器、手机 App 里登录过不算，要在本软件里登录一次：点卡片上的「去登录」。[详细 →](使用文档/新手帮助.md#登录过了为什么还说要登录怎么知道登录成功没有)
+仓库内已放置一份可直接用于模拟器的未签名安装包：
 
-**安卓版装不上？** 提示「缺乏开发者证书」「没有签名文件」「软件包似乎无效」，多半是安装包下载坏了：删掉它，换成手机自带的浏览器再下一次。提示「未验证」，确认是从上面的发布页或软件里的镜像下载的，选继续安装就行。[详细 →](使用文档/新手帮助.md#安卓版装不上--提示缺乏开发者证书软件包似乎无效未验证)
+```
+dist/link-downloader-harmonyos-dev-unsigned.hap
+```
 
-**Windows 提示「已保护你的电脑」？** 因为软件没有买代码签名证书。点「更多信息 → 仍要运行」。[详细 →](使用文档/新手帮助.md#windows-提示已保护你的电脑-杀毒软件拦截--打开就闪退)
+### 安装到模拟器
 
-别的问题先翻 [新手帮助](使用文档/新手帮助.md)。软件里也有，还能搜索：电脑版点左下角头像 →「新手帮助」，手机版 设置 →「新手帮助」。
+```bash
+HDC=/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/hdc
+$HDC -t 127.0.0.1:10100 install -r dist/link-downloader-harmonyos-dev-unsigned.hap
+$HDC -t 127.0.0.1:10100 shell aa start -b com.videodl.app -a EntryAbility
+```
 
-## 反馈和交流
+真机安装需签名：用 DevEco Studio 打开本目录，在 Signing Configs 中自动签名后运行；或自行生成签名后再安装。
 
-- QQ 交流群：**1139904997**
-- GitHub：[提交问题（Issue）](https://github.com/MoyerZhang-Claude/link-downloader/issues)
+`hdc shell` 的普通 shell 用户无权直接列举应用沙箱文件，可以在应用内复制路径并通过“导出 / 另存为”取出文件。
 
-请写明设备、系统和软件版本（设置 → 关于），说明操作步骤、预期结果和卡片上的报错。有能公开复现的链接也请附上。电脑版从左下角头像 →「查看日志」取出相关几行即可。发出前请遮住账号、私密链接、二维码、提取码和 Cookie。
+## 修改 Python 侧
 
-## 支持的平台
+- 可维护源码在 [python/bridge.py](python/bridge.py)。
+- 重新打包标准库 zip：
 
-本项目官方仅维护 Windows 和 Android。macOS、iOS 和 Linux 不在本项目的开发计划中；给这些平台做适配的代码（PR）不会合并（[为什么](使用文档/开发说明.md#平台支持说明)）。需要的话，可以参考上方的[社区移植](#社区移植)，也欢迎按 GPL-3.0 许可证复制一份（Fork）自己做。
+  ```bash
+  tools/repack_python_zip.sh [stage目录]
+  ```
 
-想自己编译、改代码，看 [开发说明](使用文档/开发说明.md)。
+  脚本默认使用 `/tmp/ohos_py_stage`，会把仓库的 `bridge.py` 拷入 stage 后重新生成 `entry/src/main/resources/rawfile/python312.zip`。stage 内含上游 Python 核心、依赖包与 CA 证书；换机器重建时需要重新准备 stage（见下）。
+- 修改 `bridge.py` 后要同步递增 `entry/src/main/ets/pages/Index.ets` 中的 `PY_REV`，安装后应用才会重新解压运行时。
+- 运行库来源：ohos-python release 20261218 的 CPython 3.12.16 standalone 包（含 SSL）。依赖通过 pip 以 `--only-binary=:all: --platform any --python-version 3.12` 下载；CA 证书为 certifi 的 `cacert.pem`。
+- Android 端专用代码（MediaStore 导出、Kotlin 下载服务等）未在鸿蒙侧运行；当前桥接只走可用的 Python 核心路径。
 
-## 使用条款与免责声明
+## 与原版相比仍缺少的能力
 
-- **用途范围**：本项目主要用于技术研究、学习与个人备份。用户仅可处理其本人依法享有合法权利或已取得权利人明确授权的内容。
-- **禁止侵权**：严禁利用本工具下载、复制、保存、传播或以其他方式使用侵犯他人著作权、商标权、隐私权、个人信息权益或其他合法权益的内容。
-- **用户责任**：用户应自行确认内容来源、授权范围、相关平台规则及适用法律，并对自己的使用行为依法承担相应责任。本工具不授予用户任何第三方内容的下载、复制、传播或使用权。
-- **免责声明**：本软件按“现状”提供，不保证解析结果、下载内容或相关服务持续可用、准确或适用于特定目的。任何免责声明均不排除适用法律规定不得排除的责任。
-- **许可证说明**：本项目代码目前采用 GPL-3.0。代码的使用、修改和再分发权限以仓库根目录的 [LICENSE](LICENSE) 为准；本声明不改变 GPL-3.0 已授予的权利。
+当前版本是“核心解析下载 + 常用界面”的移植开发版，**尚未达到原版功能和 UI 交互完全一致**。主要缺口：
 
-## 权利人联系
+- 网盘：百度、夸克、123、UC、迅雷、Mega、PikPak。
+- Telegram、BT/磁力、直播录制。
+- 神评、弹幕、图库、小说。
+- 剪辑/GIF、字幕压制。
+- 其他站点 Cookie 导入、评论、代理设置。
+- 主题与字号、默认清晰度、仅音频、弹幕版、文件保存目录、内核在线更新。
+- 收藏夹/多来源列表切换与批量下载、Pixiv 选集、后台任务/通知、悬浮窗。
+- 原版各对话框、底部面板、图标、动效及剩余设置项尚未逐项对齐。
+- 原版的 Java/Kotlin 回调（页面抓取、JS 引擎、自定义加解密、MediaStore 落盘等）仍需在鸿蒙侧提供替代实现。
 
-如果您认为本仓库中的任何内容侵犯了您的合法权益，请发送邮件至 **[sen532231@gmail.com](mailto:sen532231@gmail.com)**。请尽可能在邮件中说明涉嫌侵权的具体内容、权利依据及有效联系方式，以便核实处理。
+## 许可与声明
 
-## 图标与致谢
-
-- 这个软件的代码几乎都由 [Claude](https://claude.ai) 编写。图标「星芒落点」和界面风格是向 Claude 致敬的原创设计，不是 Anthropic 的官方作品，本项目与 Anthropic 没有官方关系。
-- 视频解析来自 [yt-dlp](https://github.com/yt-dlp/yt-dlp)，网盘部分来自同一作者的 [PanDL 网盘下载器](https://github.com/MoyerZhang-Claude/cloud-drive-link-parsing)。
-- 各平台的 logo 是各自的商标，只用来标识对应的分区。
-
-## 许可证
-
-本项目以 [GNU 通用公共许可证 第 3 版（GPL-3.0）](LICENSE) 开源，Copyright (C) 2026 MoyerZhang-Claude。
-
-- 可以自由使用、修改、再分发，也可以收费分发；
-- **分发修改过的版本（包括换个名字、加个界面重新发布）时，必须同样以 GPL-3.0 公开完整源代码**，并保留原作者署名和本许可证；
-- 本软件不附带任何担保。
-
-用到的第三方组件各自遵循自己的许可证：yt-dlp（Unlicense）、PySide6 / Qt（LGPL-3.0）、anacrolix/torrent（MPL-2.0）、
-FFmpeg（电脑版随包的是 GPL-3.0，安卓版随包的是 LGPL-2.1）、Chaquopy（MIT）等。
+- 上游 link-downloader：GPL-3.0
+- CPython：PSF License
+- yt-dlp：Unlicense
+- certifi：MPL-2.0
+- OpenSSL：Apache-2.0
+- 其余组件见 `notices/` 与各组件 LICENSE。

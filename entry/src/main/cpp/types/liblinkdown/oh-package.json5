@@ -1,0 +1,6 @@
+{
+  "name": "liblinkdown.so",
+  "version": "1.0.0",
+  "description": "Embedded CPython bridge for link-downloader.",
+  "types": "./index.d.ts"
+}

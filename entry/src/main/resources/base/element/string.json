@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "链接解析下载器最小鸿蒙移植"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "链接解析下载器"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "链接解析下载器"
+    }
+  ]
+}

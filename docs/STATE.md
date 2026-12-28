@@ -7,7 +7,7 @@
 
 ## 本轮已完成（实现/自动测试/模拟器验证分别标注）
 - **登录与主线程稳定性（模拟器验证通过）**：
-  - B 站二维码/状态改走 `python/bridge.py` 后台 RPC 队列 + `LoginService.ets` 定时取结果，`qr_start/qr_poll/bili_status/bili_logout` 不再在 ArkUI 主线程同步执行。
+  - B 站二维码/状态改走 `python/bridge.py` 后台 RPC 队列 + `LoginService.ets` 定时取结果，`qr_start/qr_poll/bili_status/bili_logout` 不再在 ArkUI 主线程同步执行。自动测试覆盖 RPC 契约；模拟器点击“生成登录二维码”后上游返回“网络异常，正在重试… 查询登录状态失败: 请稍后重试”，界面保持可操作、无主线程冻结/崩溃。真实扫码登录需用户参与。
   - 同一二维码禁止并发轮询；关闭、离开设置页、进入后台停止定时器；旧请求以 generation 校验丢弃，不覆盖新登录态；网络异常/超时转中文提示并结束轮询。
   - 网盘轮询增加会话 generation/并发保护，旧 Provider 请求或旧成功刷新不能覆盖新会话；页面/后台生命周期只在设置页运行。
 - **Go 事件队列（自动压力测试通过；软上限如实记录）**：

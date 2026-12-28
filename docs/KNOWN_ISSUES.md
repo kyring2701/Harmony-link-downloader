@@ -27,3 +27,13 @@
 - **`build_quiet.sh` 退出码 bug（已修）**：原 `if cmd; then ... fi; rc=$?` 在失败分支后 `$?` 为 0，导致构建失败仍返回 0；已改为 `else rc=$?; fi`，实测失败返回 1。
 - **用户未跟踪文件**：`移植复盘.txt` 属于用户，保留不动；`dist/` 是 gitignored 的旧本地产物（不含本轮新构建），不要当作最新 HAP 交付。
 - **真机安装需签名**：当前构建为 unsigned 模拟器开发包；签名、真机回归、后台长时/锁屏等留待 P5 真机验收。
+
+## 2026-12-28 本轮补充（真实原因与处理）
+- **分享文本无法解析（真实用户反馈，已修）**：手动输入、应用内粘贴按钮、历史重解析、失败重试入口此前把整段分享文案（标题+链接+尾随空白/标点）直接传给 `bridge.parse`/上游 `android_bridge.parse`，而 yt-dlp/`app.core` 只接受 URL，故报错；系统分享旧正则还会把紧贴 URL 的 ASCII `)`/`"`/`'` 等合法 URL 字符截掉。修复：`python/bridge.py` 复用上游 `app.core.links` 的 `extract_urls/unwrap_links/no_link_reason`，新增 `extract_links` 并在 `parse/start_extract/download(reparse_url)` 入口统一提取；`PythonBridge.extractLinks` + `Index.submitInput` 统一所有入口（手动输入、粘贴、系统分享冷/热启动、历史、失败重试、批量与合集）；多链接按原顺序去重，逐个解析加入队列，单链接失败不阻断其余；保留 URL 参数/编码/片段，修剪 URL 尾随中文标点与空白，识别不到给中文提示；上游 `app.core.links` 缺失时保留最小回退。不要回退为仅 B 站专用正则或把原始文案直接交给 yt-dlp。
+- **普通 Button 粘贴读不到剪贴板**：API 26 中 `@ohos.pasteboard.getDataSync()` 要求 `ohos.permission.READ_PASTEBOARD`（`user_grant / system_basic`），普通 Button 无法申请；改用系统安全控件 `PasteButton`（`PasteIconStyle.LINES`、`PasteDescription.PASTE`），其 `onClick` 返回 `PasteButtonOnClickResult.SUCCESS` 后调用 `pasteAndParse()`；已实测键盘 Ctrl+A/C 复制后点击粘贴按钮能填入分享文案并解析。不要继续尝试普通 Button + `getDataSync` 路线。
+- **通知默认未开启**：首次运行通知权限默认关闭，仅调用 `notificationManager.publish` 会失败/通知栏显示“没有通知”。首次开始下载时调用 `notificationManager.requestEnableNotification(ctx)`（系统弹窗点“允许”），之后进度/完成通知成功。通知请求与 `publish` 的 catch 不要写反。
+- **后台下载已在模拟器实测（非真机结论）**：`backgroundTaskManager.startBackgroundRunning(ctx, BackgroundMode.DATA_TRANSFER, wantAgent)` 配合 `module.json5` 的 `backgroundModes: ["dataTransfer"]` 后，Home 切后台真实下载 ≥60s 字节持续增长；完成/暂停/取消调用 `stopBackgroundRunning` 释放系统“正在运行数据传输任务”通知。锁屏长时、进程回收自动恢复、真机行为仍需真机验收。
+- **`entry/.cxx/.../.ninja_deps`、`.ninja_log` 被 Git 跟踪**：每次构建会修改这两个旧缓存文件；提交前 `git checkout -- entry/.cxx` 还原，不提交缓存变更。
+- **任务 Store 自动测试用 Node `.mjs`**：旧 `tools/test_download_store.mts` 的 TS enum 不被 DevEco 内置 Node strip-types 支持，已用纯 JS 的 `tools/test_store.mjs` 替代；不要重跑旧文件。
+- **导出/分享真实实测**：模拟器任务页导出 completed 文件，在系统保存面板选 Download 并确认后提示“已导出：big.mp4”，文件在 `/storage/media/100/local/files/Docs/Download/big.mp4`；分享按钮打开系统分享面板（华为分享/复制/保存至图库/添加至中转站），仅验证打开未实际发送。`exportPath` 目前未在 saveAs 后写入任务记录。
+- **动画仅记录、本轮未开发**：后续 UI 优化清单：页面进入/退出、侧边抽屉展开收起、底部面板弹出收起、对话框淡入淡出、解析结果卡出现、任务添加/删除、进度平滑变化、加载状态切换、按钮按压反馈、清晰度选择交互、深浅色主题切换、返回手势与页面过渡；参考原版交互与鸿蒙原生动效，自然克制，不重做布局。

@@ -9,12 +9,12 @@
 
 | ID | 模块 | 原版源码位置 | 鸿蒙实现位置 | 依赖 | 状态 | 测试 | 优先级 | 限制 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| UI-001 | 首页/链接输入/解析结果/抽屉导航 | android/app/src/main/java/com/videodl/app/HomeUi.kt | entry/src/main/ets/pages/Index.ets:homeContent | ArkUI；PythonBridge | 模拟器验证通过 | 历史模拟器验证通过（上一轮记录）：基础链接解析 | 高 | 仅基础卡片与抽屉；缺完整 ResultList/MenuItem |
+| UI-001 | 首页/链接输入/解析结果/抽屉导航 | android/app/src/main/java/com/videodl/app/HomeUi.kt | entry/src/main/ets/pages/Index.ets:homeContent | ArkUI；PythonBridge | 模拟器验证通过 | 历史模拟器验证通过（上一轮记录）：基础链接解析；2026-12-28 通过：原始分享文本/纯链接/安全控件粘贴按钮/冷热分享/批量多链接提取与解析一致（离线 20 例通过；批量 2/2 成功） | 高 | 仅基础卡片与抽屉；缺完整 ResultList/MenuItem |
 | UI-002 | 视频卡片/清晰度选择 | android/app/src/main/java/com/videodl/app/VideoCardUi.kt | entry/src/main/ets/pages/Index.ets:videoCard | ArkUI；PythonBridge | 模拟器验证通过 | 历史模拟器验证通过（上一轮记录）：B站/直链清晰度 | 高 | 缺 DetailsSheet；标签与操作不完整 |
-| UI-003 | 任务页/任务卡片/操作 | android/app/src/main/java/com/videodl/app/TasksUi.kt | entry/src/main/ets/pages/Index.ets:tasksPage | ArkUI；tasks.json | 部分实现 | 2026-12-28 模拟器验证：活动任务进度/暂停/取消，排队任务取消，暂停任务继续，失败/取消/中断任务重试，删除与清空记录 | 高 | 缺重命名/移动/批量操作/完整任务操作菜单 |
+| UI-003 | 任务页/任务卡片/操作 | android/app/src/main/java/com/videodl/app/TasksUi.kt | entry/src/main/ets/pages/Index.ets:tasksPage | ArkUI；tasks.json | 部分实现 | 2026-12-28 通过：活动任务进度/暂停/取消，排队取消，暂停继续，失败/取消/中断重试，删除与清空；完成态打开/分享面板/导出/全部暂停继续均模拟器验证通过 | 高 | 缺重命名/移动/批量操作/完整任务操作菜单 |
 | UI-004 | 历史页/搜索/筛选/删除 | android/app/src/main/java/com/videodl/app/HistoryUi.kt | entry/src/main/ets/pages/Index.ets:historyPage | Python history*/parse* | 部分实现 | 历史模拟器冒烟：列表/搜索/删除 | 中 | 缺分组重命名移动、多选批量、SectionDialog |
 | UI-005 | 历史分组/重命名/移动/多选 | android/app/src/main/java/com/videodl/app/HistoryUi.kt | — | Python history*/parse* | 未实现 | 未测试 | 中 | Python 侧接口已有，Harmony UI 未接 |
-| UI-006 | 设置页基础项（连接数/编码/HDR/字幕） | android/app/src/main/java/com/videodl/app/SettingsUi.kt | entry/src/main/ets/pages/Index.ets:settingsPage | Python set_*；Core File Kit | 模拟器验证通过 | 历史模拟器验证通过（上一轮记录）：设置项持久化 | 高 | 仅已列选项；其余见后续行 |
+| UI-006 | 设置页基础项（连接数/编码/HDR/字幕） | 设置页基础项（连接数/编码/HDR/字幕/默认清晰度/仅音频/音频质量/保存目录/外观） | entry/src/main/ets/pages/Index.ets:settingsPage | Python set_*；Core File Kit | 模拟器验证通过 | 2026-12-28 通过：设置项持久化（defaultRes/audioOnly/audioQuality/themeMode 等），外观切换重启保留；默认清晰度/仅音频/默认音频质量/保存目录已接入 | 高 | 保存目录未真实选目录验证；选档行为未逐档实测 |
 | UI-007 | 外观主题（跟随系统/浅色/深色） | android/app/src/main/java/com/videodl/app/Theme.kt | entry/src/main/ets/utils/Theme.ets；entry/src/main/ets/pages/Index.ets:settingsPage；entry/src/main/ets/entryability/EntryAbility.ets | ArkUI 资源；ApplicationContext | 模拟器验证通过 | 2026-12-28 模拟器验证通过：模拟器安装运行，浅色/深色切换与强杀重启持久化（.build/logs/home-light.png、settings-dark.png、home-dark.png）；含跟随系统选项 | 高 | DeepSeek 蓝主题已适配；完整字号设置尚未实现 |
 | UI-008 | 字体导入/字号/侧栏字号 | android/app/src/main/java/com/videodl/app/SettingsUi.kt | — | Font Kit；文件选择 | 未实现 | 未测试 | 中 | 无导入字体与字号缩放 |
 | UI-009 | 帮助页/引导/Tour | android/app/src/main/java/com/videodl/app/HelpUi.kt | entry/src/main/ets/pages/Index.ets:helpPage | ArkUI | 部分实现 | 未测试 | 低 | 仅静态文本；无 HelpScreen/TourDialog |
@@ -31,17 +31,17 @@
 
 | ID | 模块 | 原版源码位置 | 鸿蒙实现位置 | 依赖 | 状态 | 测试 | 优先级 | 限制 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| VID-001 | 普通直链解析下载 | android/app/src/main/java/com/videodl/app/DownloadRepo.kt | entry/src/main/ets/pages/Index.ets | Python；yt-dlp；NAPI | 模拟器验证通过 | 2026-12-28 模拟器验证：限速本地 HTTP mp4 下载/暂停/继续/取消/重试全部成功；另 B站 mov_bbb 直链正常；契约 13 项通过 | 高 | 单活动 Python worker；解析可与下载并发；Go/系统下载器未接入 |
+| VID-001 | 普通直链解析下载 | android/app/src/main/java/com/videodl/app/DownloadRepo.kt | entry/src/main/ets/pages/Index.ets | Python；yt-dlp；NAPI | 模拟器验证通过 | 2026-12-28 通过：契约 18 项；限速本地 HTTP mp4 前台下载/暂停/继续/取消/重试正常；两轮 Home 后后台下载≥60s 文件增长并完成（真机锁屏待验） | 高 | 单活动 Python worker；解析可与下载并发；Go/系统下载器未接入 |
 | VID-002 | B站解析/下载/合流/播放 | android/app/src/main/java/com/videodl/app/VideoJobs.kt | entry/src/main/ets/pages/Index.ets | Python；yt-dlp；AVMuxer | 模拟器验证通过 | 历史模拟器验证通过（上一轮记录）：B站下载并播放 | 高 | 登录态高清晰度未全验证 |
 | VID-003 | B站分P/合集 | android/app/src/main/java/com/videodl/app/MainViewModel.kt | entry/src/main/ets/pages/Index.ets | Python collection* | 部分实现 | 历史模拟器冒烟：部分合集/分P | 高 | 登录后翻页与完整列表未验证 |
 | VID-004 | yt-dlp 其他站点解析 | android/app/src/main/java/com/videodl/app/MainViewModel.kt | entry/src/main/ets/pages/Index.ets | Python；yt-dlp | 部分实现 | 历史模拟器冒烟：TED 解析 | 高 | 未逐站核验，站点差异能力未补齐 |
 | VID-005 | TED 字幕下载 | android/app/src/main/java/com/videodl/app/DownloadRepo.kt | entry/src/main/ets/pages/Index.ets；python/bridge.py | Python；yt-dlp | 模拟器验证通过 | 历史模拟器验证通过（上一轮记录）：TED 字幕 | 中 | 仅验证 TED；其他站点字幕策略未全接 |
 | VID-006 | 封面保存 | android/app/src/main/java/com/videodl/app/DownloadRepo.kt | entry/src/main/ets/pages/Index.ets | Python；Core File Kit | 模拟器验证通过 | 历史模拟器验证通过（上一轮记录）：封面保存 | 中 | 需显式操作；设置开关未全接 |
-| VID-007 | 清晰度选择/编码偏好 | android/app/src/main/java/com/videodl/app/SettingsUi.kt | entry/src/main/ets/pages/Index.ets:settingsPage | Python set_codec_pref/set_show_hdr | 部分实现 | 历史模拟器冒烟：设置持久化 | 高 | 缺默认清晰度/仅音频/完整格式选择 |
-| VID-008 | 默认清晰度设置 | android/app/src/main/java/com/videodl/app/SettingsUi.kt | — | — | 未实现 | 未测试 | 中 | 设置项尚未移植 |
-| VID-009 | 仅音频 | android/app/src/main/java/com/videodl/app/MainViewModel.kt | — | Python；FFmpeg/Media Kit | 未实现 | 未测试 | 高 | 无音频选项与后处理 |
+| VID-007 | 清晰度选择/编码偏好 | android/app/src/main/java/com/videodl/app/SettingsUi.kt | entry/src/main/ets/pages/Index.ets:settingsPage | Python set_codec_pref/set_show_hdr | 部分实现 | 历史模拟器冒烟：设置持久化；2026-12-28 通过：清晰度/编码/仅音频/音频质量/保存目录设置页显示与持久化 | 高 | 缺完整格式选择/转码后处理 |
+| VID-008 | 默认清晰度设置 | 默认清晰度设置 | entry/src/main/ets/pages/Index.ets:settingsPage；pickDefaultQuality | ArkTS；DownloadService | 已实现未测试 | 2026-12-28 设置持久化通过；未单独验证真实视频逐档选档 | 中 | 默认选档逻辑已接入；选档结果待逐档实测 |
+| VID-009 | 仅音频 | 仅音频 | entry/src/main/ets/pages/Index.ets:settingsPage；pickDefaultQuality | Python；AVMuxer/Media Kit | 已实现未测试 | 2026-12-28 通过：仅音频开关与默认音频质量持久化；音频-only 下载未单独实测 | 高 | 复用上游音频格式；转码/提取未实现 |
 | VID-010 | 多站点字幕下载 | android/app/src/main/java/com/videodl/app/DownloadRepo.kt | entry/src/main/ets/pages/Index.ets；python/bridge.py | Python；yt-dlp | 部分实现 | 历史模拟器冒烟：TED 字幕通过 | 高 | B站及其他站点字幕未逐项验证 |
-| VID-011 | 批量下载/多任务并发 | android/app/src/main/java/com/videodl/app/DownloadRepo.kt | entry/src/main/ets/pages/Index.ets；python/bridge.py | Python；任务队列 | 部分实现 | 2026-12-28 模拟器验证：下载中解析新链接并加入队列，当前任务结束后下一任务自动开始；队列串行且跨重启保留 | 高 | 未实现原版批量勾选与真正并行；Go/系统下载器未接入 |
+| VID-011 | 批量下载/多任务并发 | android/app/src/main/java/com/videodl/app/DownloadRepo.kt | entry/src/main/ets/pages/Index.ets；python/bridge.py | Python；任务队列 | 部分实现 | 2026-12-28 通过：多链接批量解析 2/2、合集多选批量入队、下载中解析新链接入队、队列串行且跨重启保留 | 高 | 未实现原版批量勾选与真正并行；Go/系统下载器未接入 |
 | VID-012 | 收藏夹 | android/app/src/main/java/com/videodl/app/PyBridge.kt | — | Python bili_favorites | 未实现 | 未测试 | 中 | 桥接方法未接 UI |
 | VID-013 | 多来源列表/投稿分页 | android/app/src/main/java/com/videodl/app/HistoryModel.kt | — | Python collection_more | 未实现 | 未测试 | 中 | 仅单层合集入口 |
 | VID-014 | 直播录制 | android/app/src/main/java/com/videodl/app/DownloadRepo.kt | — | Python；yt-dlp | 未实现 | 未测试 | 中 | 无直播检测/录制流程 |
@@ -106,16 +106,16 @@
 | ID | 模块 | 原版源码位置 | 鸿蒙实现位置 | 依赖 | 状态 | 测试 | 优先级 | 限制 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | SYS-001 | 历史记录/设置持久化 | android/app/src/main/java/com/videodl/app/Storage.kt | entry/src/main/ets/pages/Index.ets | Core File Kit | 模拟器验证通过 | 历史模拟器验证通过（上一轮记录）：设置与历史读写 | 高 | 文本 JSON；缺迁移与损坏恢复 |
-| SYS-002 | 任务列表持久化 tasks.json | android/app/src/main/java/com/videodl/app/DownloadRepo.kt | entry/src/main/ets/stores/DownloadStore.ets；entry/src/main/ets/pages/Index.ets | Core File Kit | 模拟器验证通过 | 2026-12-28 模拟器测试通过：旧任务迁移；新任务进度落盘；暂停状态跨重启保留；下载中强杀重启显示「已中断（应用重启）」并可重试续传完成 | 中 | 最多 100 条；旧记录补默认字段；跨进程暂停续传依赖重新解析原链接 |
+| SYS-002 | 任务列表持久化 tasks.json | android/app/src/main/java/com/videodl/app/DownloadRepo.kt | entry/src/main/ets/stores/DownloadStore.ets；entry/src/main/ets/pages/Index.ets | Core File Kit | 模拟器验证通过 | 2026-12-28 通过：旧任务迁移、暂停/中断重启保留、强杀可重试续传；超过100条仅淘汰可清理终态，活跃/暂停/排队/待恢复不删（54 assertions 通过） | 中 | 上限100条终态；跨进程续传依赖重新解析原链接 |
 | SYS-003 | Python 运行时打包与自动资源版本 | android/app/src/main/java/com/videodl/app/AppInit.kt | tools/repack_python_zip.sh；entry/src/main/ets/generated/PythonRev.ets；entry/src/main/ets/pages/Index.ets | Python zip；ArkTS | 模拟器验证通过 | 2026-12-28 模拟器验证通过：首次安装解压至 filesDir/python 并完成 CPython 初始化；强杀重启命中 .rev_py-5a873f056d6e，用户数据保留 | 高 | 后续升级旧资源清理需随版本回归 |
-| SYS-004 | 统一下载任务模型/服务分层 | android/app/src/main/java/com/videodl/app/DownloadService.kt | entry/src/main/ets/models/DownloadTask.ets；entry/src/main/ets/stores/DownloadStore.ets；entry/src/main/ets/services/PythonBridge.ets；entry/src/main/ets/pages/Index.ets | ArkTS；Python；Go；系统下载 | 部分实现 | 2026-12-28 模拟器端到端验证：统一模型/store 驱动排队/解析/下载/合流/完成/暂停/取消/失败/重试；旧任务迁移正常 | 高 | 仅 Python 接入；调度逻辑仍在 Index.ets；Go/系统下载器与后台服务未接入 |
+| SYS-004 | 统一下载任务模型/服务分层 | android/app/src/main/java/com/videodl/app/DownloadService.kt | entry/src/main/ets/models/DownloadTask.ets；entry/src/main/ets/stores/DownloadStore.ets；entry/src/main/ets/services/PythonBridge.ets；entry/src/main/ets/pages/Index.ets；entry/src/main/ets/services/DownloadService.ets | ArkTS；Python；Go；Background Tasks Kit | 部分实现 | 2026-12-28 通过：统一模型/store 驱动排队/解析/下载/暂停/取消/重试；DownloadService 接管队列/事件/后台任务/通知 | 高 | 仅 Python 下载器接入；Go/系统下载器未接入；UI 仍保留状态镜像 |
 | SYS-005 | 暂停/恢复/断点续传/取消 | android/app/src/main/python/bridge_resume.py | entry/src/main/ets/pages/Index.ets；python/bridge.py | Python resume；NAPI | 模拟器验证通过 | 2026-12-28 模拟器测试通过：下载中暂停→继续按已完成字节续传；强杀重启后暂停任务继续并从 12.1MB 续传完成；取消→重试从临时文件续传完成 | 高 | 单 worker；跨进程走重新解析+tag/index 匹配+同 outDir 复用临时文件；链接失效/选项变化/受限站点未全验 |
 | SYS-006 | 断网恢复/链接过期/重试 | android/app/src/main/java/com/videodl/app/NetGuard.kt | entry/src/main/ets/pages/Index.ets；python/bridge.py | Python；Network Kit | 部分实现 | 2026-12-28 模拟器验证：失败/取消/中断后手动重试可重新解析并复用临时文件；取消与失败统一进入任务状态 | 高 | 断网自动暂停恢复、链接过期自动换源、自动重试策略未实现 |
-| SYS-007 | 后台下载/长时任务/锁屏 | android/app/src/main/java/com/videodl/app/DownloadService.kt | — | Background Tasks Kit | 未实现 | 未测试 | 高 | 真机后台能力需真机验收 |
-| SYS-008 | 下载通知/进度通知 | android/app/src/main/java/com/videodl/app/DownloadService.kt | — | Notification Kit | 未实现 | 未测试 | 中 | 无下载通知 |
-| SYS-009 | 进程退出/重启后任务恢复 | android/app/src/main/java/com/videodl/app/DownloadRepo.kt | entry/src/main/ets/stores/DownloadStore.ets | 后台任务；持久化 | 部分实现 | 2026-12-28 模拟器验证：下载中强杀→重启标记已中断→手动重试复用原 outDir 临时文件续传完成；暂停任务重启后可继续 | 高 | 无后台长时任务/系统调度自动续跑；被杀瞬间下载停止，需用户打开应用重试 |
-| SYS-010 | 保存目录/默认保存位置设置 | android/app/src/main/java/com/videodl/app/SettingsUi.kt | — | DocumentViewPicker | 未实现 | 未测试 | 中 | 仅导出可用；目录选择缺失 |
-| SYS-011 | 文件导出（DocumentViewPicker） | android/app/src/main/java/com/videodl/app/Cloud.kt | entry/src/main/ets/pages/Index.ets | Core File Kit | 模拟器验证通过 | 历史模拟器验证通过（上一轮记录）：导出 | 高 | 仅单文件导出 |
+| SYS-007 | 后台下载/长时任务/锁屏 | android/app/src/main/java/com/videodl/app/DownloadService.kt | entry/src/main/ets/services/DownloadService.ets；entry/src/main/module.json5 | Background Tasks Kit；Notification Kit | 模拟器验证通过 | 2026-12-28 通过：Home 后后台连续下载≥60s 字节增长 23.4→93.4MB、32.6→92.3MB；DATA_TRANSFER 连续任务与通知实测；锁屏/真机待验收 | 高 | 锁屏/进程回收/真机未验收；依赖后台任务与通知授权 |
+| SYS-008 | 下载通知/进度通知 | android/app/src/main/java/com/videodl/app/DownloadService.kt | entry/src/main/ets/services/DownloadService.ets | Notification Kit | 模拟器验证通过 | 2026-12-28 通过：首次通知授权弹窗；进度通知（18.1MB/140MB）与完成通知实测；完成后传输通知释放 | 中 | 仅基础进度/完成文本通知 |
+| SYS-009 | 进程退出/重启后任务恢复 | android/app/src/main/java/com/videodl/app/DownloadRepo.kt | entry/src/main/ets/stores/DownloadStore.ets | 后台任务；持久化 | 部分实现 | 2026-12-28 通过：强杀重启标记中断可重试续传；暂停保留；Queued 重启保留顺序恢复执行（单测54 assertions） | 高 | 被杀瞬间下载停止；进程回收自动续跑/锁屏后台续跑待真机验证 |
+| SYS-010 | 保存目录/默认保存位置设置 | android/app/src/main/java/com/videodl/app/SettingsUi.kt | entry/src/main/ets/pages/Index.ets:settingsPage；services/DownloadService.ets | DocumentViewPicker；Core File Kit | 已实现未测试 | 2026-12-28 设置项 UI 与持久化已接入；未在模拟器真实选目录回归 | 中 | 新完成任务自动另存一份；需系统目录授权 |
+| SYS-011 | 文件导出（DocumentViewPicker）/已完成文件打开与分享 | android/app/src/main/java/com/videodl/app/Cloud.kt | entry/src/main/ets/pages/Index.ets；services/DownloadService.ets | Core File Kit；Share Kit | 模拟器验证通过 | 历史通过：导出；2026-12-28 通过：导出 big.mp4 至 Download（已导出：big.mp4）；系统分享面板打开验证；已完成文件打开 | 高 | 仅单文件导出；分享面板已打开但未实际发送 |
 | SYS-012 | 系统分享接收 | android/app/src/main/java/com/videodl/app/MainActivity.kt | entry/src/main/ets/entryability/EntryAbility.ets | Want；UIAbility | 模拟器验证通过 | 历史模拟器验证通过（上一轮记录）：文本链接分享 | 中 | 仅文本；无多文件/流式分享 |
 | SYS-013 | 安全凭据存储 | android/app/src/main/java/com/videodl/app/SecureStore.kt | — | Harmony Keystore/HUKS | 未实现 | 未测试 | 高 | Cookie/凭据未使用安全存储 |
 | SYS-014 | 网络代理设置 | android/app/src/main/java/com/videodl/app/NetGuard.kt | — | Python；Network Kit | 未实现 | 未测试 | 中 | 无代理配置 |

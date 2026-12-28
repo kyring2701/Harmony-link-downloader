@@ -42,7 +42,7 @@ export class PanBridge {
   invoke(method: string, params: Object, timeoutMs: number = 30000): Promise<Object> {
     return new Promise<Object>((resolve, reject) => {
       if (!this.ready && method !== 'ping') {
-        reject(new Error('网盘引擎尚未就绪'));
+        reject(new Error('网盘服务尚未就绪'));
         return;
       }
       const id = this.seq++;
@@ -55,7 +55,7 @@ export class PanBridge {
       const timer = setTimeout(() => {
         if (this.pending.has(id)) {
           this.pending.delete(id);
-          reject(new Error('等待网盘引擎响应超时：' + method));
+          reject(new Error('等待网盘服务响应超时：' + method));
         }
       }, timeoutMs);
       this.pending.set(id, { resolve: resolve, reject: reject, timer: timer });
@@ -150,7 +150,7 @@ export class PanBridge {
   shutdown(): string {
     for (const entry of this.pending.values()) {
       clearTimeout(entry.timer);
-      entry.reject(new Error('网盘引擎已关闭'));
+      entry.reject(new Error('网盘服务已关闭'));
     }
     this.pending.clear();
     this.ready = false;

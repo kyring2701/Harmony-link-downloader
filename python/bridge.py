@@ -22,7 +22,9 @@ STATE = {
     'files_dir': '', 'cache_dir': '', 'downloads': '', 'keys': [],
     'pins': {},
     'cancel_mode': '', 'parse_busy': False, 'download_busy': False,
+    'connections': 8, 'speed_limit_kb': 0, 'apply_connections': None,
 }
+SPEED_PATCHED = False
 MAX_KEYS = 64
 KEYS_LOCK = threading.Lock()
 
@@ -274,6 +276,89 @@ def _remember_keys(data):
         _trim_unpinned_locked()
 
 
+def _install_speed_limit_patch(ab):
+    """Route limited downloads through yt-dlp/fastfd so the cap is enforced.
+
+    The fast multi-connection downloader ignores yt-dlp's ``ratelimit``.  The
+    wrappers below are intentionally installed only in this HarmonyOS gateway;
+    upstream ``app`` / ``android_bridge`` sources stay untouched.  A limit is
+    read when each stream/download starts (changing it does not retune an
+    already running yt-dlp downloader).
+    """
+    global SPEED_PATCHED
+    if SPEED_PATCHED:
+        return True
+    try:
+        import importlib
+        bd = importlib.import_module('bridge_download')
+        core = importlib.import_module('app.core')
+        core_options = importlib.import_module('app.core.options')
+        orig_direct = bd._is_direct
+        orig_base = core_options.base_options
+        orig_set_connections = ab.set_connections
+        if not callable(orig_direct) or not callable(orig_base) or not callable(orig_set_connections):
+            raise RuntimeError('限速挂载点不可用')
+    except Exception:
+        _log('speed limit patch unavailable: ' + traceback.format_exc())
+        return False
+
+    def limited_direct(f):
+        if int(STATE.get('speed_limit_kb') or 0) > 0:
+            return False
+        return orig_direct(f)
+
+    def limited_base_options(settings, logger):
+        opts = orig_base(settings, logger)
+        limit = int(STATE.get('speed_limit_kb') or 0)
+        if limit > 0 and isinstance(opts, dict):
+            opts['ratelimit'] = limit * 1024
+        return opts
+
+    def tracked_set_connections(n):
+        try:
+            preferred = int(n)
+        except Exception:
+            preferred = 8
+        preferred = max(1, min(32, preferred))
+        STATE['connections'] = preferred
+        effective = 1 if int(STATE.get('speed_limit_kb') or 0) > 0 else preferred
+        return orig_set_connections(effective)
+
+    def apply_connections():
+        preferred = int(STATE.get('connections') or 8)
+        effective = 1 if int(STATE.get('speed_limit_kb') or 0) > 0 else preferred
+        try:
+            orig_set_connections(effective)
+        except Exception:
+            _log('speed limit apply connections error: ' + traceback.format_exc())
+
+    bd._is_direct = limited_direct
+    core_options.base_options = limited_base_options
+    core.base_options = limited_base_options
+    ab.set_connections = tracked_set_connections
+    STATE['apply_connections'] = apply_connections
+    SPEED_PATCHED = True
+    return True
+
+
+def _set_speed_limit(payload):
+    try:
+        kb = int(payload.get('speed_limit_kb') or 0)
+    except Exception:
+        kb = 0
+    kb = max(0, min(kb, 1024 * 1024))
+    STATE['speed_limit_kb'] = kb
+    fn = STATE.get('apply_connections')
+    if callable(fn):
+        fn()
+    return {
+        'ok': True,
+        'speed_limit_kb': kb,
+        'connections': int(STATE.get('connections') or 8),
+        'patched': bool(SPEED_PATCHED),
+    }
+
+
 def _do_init(payload):
     if STATE['ready']:
         return {'ok': True}
@@ -285,12 +370,19 @@ def _do_init(payload):
     os.makedirs(cache, exist_ok=True)
     ab.init(files, cache)
     ab.set_media_caps(_MediaCaps())
-    ab.set_connections(int(payload.get('connections') or 8))
+    try:
+        preferred_connections = max(1, min(32, int(payload.get('connections') or 8)))
+    except Exception:
+        preferred_connections = 8
+    ab.set_connections(preferred_connections)
     ab.set_codec_pref(str(payload.get('codec_pref') or 'compat'))
     ab.set_show_hdr(bool(payload.get('show_hdr', True)))
     STATE.update(ready=True, ab=ab, files_dir=files, cache_dir=cache,
-                 downloads=os.path.join(files, 'downloads'))
+                 downloads=os.path.join(files, 'downloads'),
+                 connections=preferred_connections, speed_limit_kb=0)
     os.makedirs(STATE['downloads'], exist_ok=True)
+    _install_speed_limit_patch(ab)
+    _set_speed_limit({'speed_limit_kb': payload.get('speed_limit_kb', 0)})
     _log('initialized core; yt-dlp=' + str(getattr(getattr(__import__('app'), 'branding', None), 'VERSION', '')))
     return {'ok': True}
 
@@ -421,6 +513,8 @@ def invoke(method, args):
             return _reply({'ok': True, 'events': events})
         if method == 'init':
             return _reply(_do_init(payload))
+        if method == 'set_speed_limit':
+            return _reply(_set_speed_limit(payload))
         if method == 'rpc_submit':
             return _reply(_rpc_submit(payload))
         if method == 'rpc_take':

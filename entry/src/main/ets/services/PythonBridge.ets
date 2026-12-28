@@ -10,14 +10,22 @@ export class PythonBridge {
     return linkdown.init(pyHome);
   }
 
-  initCore(filesDir: string, cacheDir: string, connections: number, codecPref: string, showHdr: boolean): Ack {
+  initCore(filesDir: string, cacheDir: string, connections: number, codecPref: string, showHdr: boolean,
+    speedLimitKB: number = 0): Ack {
     const raw = linkdown.invoke('init', JSON.stringify({
       files_dir: filesDir,
       cache_dir: cacheDir,
       connections: connections,
       codec_pref: codecPref,
       show_hdr: showHdr,
+      speed_limit_kb: speedLimitKB,
     }));
+    return JSON.parse(raw) as Ack;
+  }
+
+  /** 应用级下载限速（KB/s，0 表示不限速）；视频与网盘设置共用该值。 */
+  setSpeedLimitKB(speedLimitKB: number): Ack {
+    const raw = linkdown.invoke('set_speed_limit', JSON.stringify({ speed_limit_kb: speedLimitKB }));
     return JSON.parse(raw) as Ack;
   }
 

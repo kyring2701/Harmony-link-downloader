@@ -148,6 +148,8 @@ struct Index {
   @State defaultRes: number = 0;
   @State audioOnly: boolean = false;
   @State audioQuality: string = 'best';
+  @State speedLimitKB: number = 0;
+  @State speedLimitNotice: string = '';
   @State batchOpen: boolean = false;
   @State batchUrls: string = '';
   @State collectionSelected: number[] = [];
@@ -235,6 +237,8 @@ struct Index {
   private panQrSession: number = 0;
   private panExportService: PanExportService = new PanExportService();
   private panInitializing: boolean = false;
+  private panStartTask: Promise<boolean> | null = null;
+  private speedLimitLoaded: boolean = false;
   private panChildrenMap: Map<string, PanEntry[]> = new Map<string, PanEntry[]>();
   private panPersistedTotal: number = 0;
   private panTokenProvider: string = '';
@@ -298,21 +302,22 @@ struct Index {
           fs.rmdirSync(pyHome);
         }
         fs.mkdirSync(pyHome, true);
-        this.status = '首次解压 Python 运行时与解析内核…';
+        this.status = '首次解压 Python 运行时与解析服务…';
         await zlib.decompressFile(zipPath, pyHome);
         const markFile = fs.openSync(marker, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
         fs.writeSync(markFile.fd, 'ok');
         fs.closeSync(markFile.fd);
       }
 
-      this.status = '启动内嵌 CPython 与解析内核…';
+      this.status = '启动内嵌 CPython 与解析服务…';
       const initRes = this.bridge.initRuntime(pyHome);
       if (initRes !== 'OK') {
         throw new Error(initRes);
       }
-      const initAck = this.bridge.initCore(filesDir, ctx.cacheDir, this.connections, this.codecPref, this.showHdr);
+      const initAck = this.bridge.initCore(filesDir, ctx.cacheDir, this.connections, this.codecPref, this.showHdr,
+        this.speedLimitKB);
       if (!initAck.ok) {
-        throw new Error(initAck.error ?? '解析内核初始化失败');
+        throw new Error(initAck.error ?? '解析服务初始化失败');
       }
       this.ready = true;
       this.service.filesDir = filesDir;
@@ -326,12 +331,9 @@ struct Index {
       this.loadHistory();
       await this.restoreSaveDirectory();
       this.refreshBiliStatus();
+      // 网盘 / BT 服务随应用自动就绪，用户无需手动启用
+      this.panEnsureStarted();
       this.consumeShared();
-      // 冷启动仅在确有未完成的 Go 任务时恢复引擎；已完成记录在打开任务页时按需加载
-      const persisted = this.readPanPersisted();
-      if (persisted.unfinished) {
-        this.panEnsureStarted();
-      }
     } catch (e) {
       const err = e as BusinessError;
       this.status = '初始化失败: ' + (err.message ?? String(e));
@@ -614,7 +616,7 @@ struct Index {
       return;
     }
     if (!this.ready) {
-      this.status = '解析内核尚未就绪';
+      this.status = '解析服务尚未就绪';
       return;
     }
     const res = this.bridge.extractLinks(this.batchUrls);
@@ -640,7 +642,7 @@ struct Index {
       return;
     }
     if (!this.ready) {
-      this.status = '解析内核尚未就绪';
+      this.status = '解析服务尚未就绪';
       return;
     }
     if (this.parsing && !queueWhileParsing) {
@@ -697,7 +699,7 @@ struct Index {
 
   private startDownload(info: VideoInfo, optIndex: number): void {
     if (!this.ready) {
-      this.status = '内核尚未就绪';
+      this.status = '解析服务尚未就绪';
       return;
     }
     if (optIndex < 0 || optIndex >= (info.options ?? []).length) {
@@ -916,7 +918,7 @@ struct Index {
   private panSpeedIndex(): number {
     const limits: number[] = [0, 256, 512, 1024, 2048, 5120, 10240, 20480];
     for (let i = 0; i < limits.length; i++) {
-      if (limits[i] === this.panSettings.speedLimitKB) {
+      if (limits[i] === this.speedLimitKB) {
         return i;
       }
     }
@@ -933,26 +935,48 @@ struct Index {
     if (index < 0 || index >= limits.length) {
       return;
     }
-    const prev = this.panSettings;
-    const next: PanSettings = {
-      downloadDir: prev.downloadDir, maxConcurrent: prev.maxConcurrent, connsPerTask: prev.connsPerTask,
-      speedLimitKB: limits[index], maxAutoRetries: prev.maxAutoRetries, proxy: prev.proxy,
-      clipboardWatch: prev.clipboardWatch, closeAction: prev.closeAction, theme: prev.theme
-    };
+    const kb = limits[index];
+    this.speedLimitKB = kb;
+    this.speedLimitLoaded = true;
+    this.persistSettings();
+    this.speedLimitNotice = '正在保存…';
     try {
-      await this.pan.saveSettings(next);
-      this.panSettings = this.pan.settings;
-      this.panNotice = '已保存网盘/种子限速：' + this.panSpeedLabel();
+      if (this.ready) {
+        const ack = this.bridge.setSpeedLimitKB(kb);
+        if (!ack.ok) {
+          throw new Error(ack.error ?? '视频下载限速设置失败');
+        }
+      }
+      if (this.panReady) {
+        const prev = this.panSettings;
+        const next: PanSettings = {
+          downloadDir: prev.downloadDir, maxConcurrent: prev.maxConcurrent, connsPerTask: prev.connsPerTask,
+          speedLimitKB: kb, maxAutoRetries: prev.maxAutoRetries, proxy: prev.proxy,
+          clipboardWatch: prev.clipboardWatch, closeAction: prev.closeAction, theme: prev.theme
+        };
+        await this.pan.saveSettings(next);
+        this.panSettings = this.pan.settings;
+      }
+      this.speedLimitNotice = '已保存：' + this.panSpeedLabel() + '（新开始的任务生效）';
     } catch (e) {
       const err = e as Error;
-      this.panError = '保存限速失败：' + (err.message ?? String(e));
+      this.speedLimitNotice = '保存限速失败：' + (err.message ?? String(e));
     }
   }
 
-  private async panEnsureStarted(): Promise<boolean> {
+  private panEnsureStarted(): Promise<boolean> {
     if (this.panReady) {
-      return true;
+      return Promise.resolve(true);
     }
+    if (this.panStartTask !== null) {
+      return this.panStartTask;
+    }
+    const task: Promise<boolean> = this.startPanEngine();
+    this.panStartTask = task;
+    return task;
+  }
+
+  private async startPanEngine(): Promise<boolean> {
     this.panStarting = true;
     this.panInitializing = true;
     this.panError = '';
@@ -968,17 +992,45 @@ struct Index {
       this.panSettings = this.pan.settings;
       this.panTasks = this.pan.taskList();
       this.panAccounts = this.pan.accounts.slice();
-      this.panNotice = '网盘引擎已就绪（原版 Go 内核 ' + this.panVersion + '）';
+      this.panNotice = '';
       this.service.refreshBackground();
+      // 旧版本只把限速保存在 Go 设置中，首次升级时迁移到应用级设置。
+      if (!this.speedLimitLoaded) {
+        if (this.panSettings.speedLimitKB > 0) {
+          this.speedLimitKB = this.panSettings.speedLimitKB;
+          this.speedLimitLoaded = true;
+          this.persistSettings();
+          if (this.ready) {
+            try {
+              this.bridge.setSpeedLimitKB(this.speedLimitKB);
+            } catch (e) {
+            }
+          }
+        }
+      } else if (this.panSettings.speedLimitKB !== this.speedLimitKB) {
+        try {
+          const prev = this.panSettings;
+          const next: PanSettings = {
+            downloadDir: prev.downloadDir, maxConcurrent: prev.maxConcurrent, connsPerTask: prev.connsPerTask,
+            speedLimitKB: this.speedLimitKB, maxAutoRetries: prev.maxAutoRetries, proxy: prev.proxy,
+            clipboardWatch: prev.clipboardWatch, closeAction: prev.closeAction, theme: prev.theme
+          };
+          await this.pan.saveSettings(next);
+          this.panSettings = this.pan.settings;
+        } catch (e) {
+          const err = e as Error;
+          this.speedLimitNotice = '同步网盘下载限速失败：' + (err.message ?? String(e));
+        }
+      }
       return true;
     } catch (e) {
       const err = e as Error;
-      this.panError = '网盘引擎启动失败：' + (err.message ?? String(e));
-      this.panNotice = this.panError;
+      this.panError = '网盘服务启动失败：' + (err.message ?? String(e));
       return false;
     } finally {
       this.panStarting = false;
       this.panInitializing = false;
+      this.panStartTask = null;
     }
   }
 
@@ -1062,7 +1114,7 @@ struct Index {
         return;
       }
       if (res.sessionId.length === 0) {
-        this.panError = '打开分享失败：引擎未返回会话';
+        this.panError = '打开分享失败：网盘服务未返回会话';
         this.panNotice = this.panError;
         return;
       }
@@ -1681,7 +1733,7 @@ struct Index {
 
   private async panStartLogin(a: PanAccount): Promise<void> {
     if (!this.panReady) {
-      this.panLoginMsg = '网盘引擎尚未就绪';
+      this.panLoginMsg = '网盘服务尚未就绪';
       return;
     }
     if (!a.canLogin) {
@@ -2625,7 +2677,7 @@ struct Index {
   private async saveAs(path: string, title: string): Promise<void> {
     const res = await ExportService.saveAs(getContext(this), path, title);
     if (res.ok) {
-      this.exportMsg = '已导出：' + this.baseName(res.path);
+      this.exportMsg = '已导出：' + ExportService.displayPath(res.path);
     } else if (res.error === '已取消另存为') {
       this.exportMsg = '已取消导出';
     } else {
@@ -2754,6 +2806,10 @@ struct Index {
       if (s.audioQuality === 'best' || s.audioQuality === 'compact') {
         this.audioQuality = s.audioQuality;
       }
+      if (s.speedLimitKB !== undefined && s.speedLimitKB >= 0) {
+        this.speedLimitKB = Math.floor(s.speedLimitKB);
+        this.speedLimitLoaded = true;
+      }
     } catch (e) {
     }
   }
@@ -2768,7 +2824,8 @@ struct Index {
       saveDir: this.saveDir,
       defaultRes: this.defaultRes,
       audioOnly: this.audioOnly,
-      audioQuality: this.audioQuality
+      audioQuality: this.audioQuality,
+      speedLimitKB: this.speedLimitKB
     };
     this.writeText('settings.json', JSON.stringify(s));
   }
@@ -3648,7 +3705,7 @@ struct Index {
     }
 
     if (this.page === 'home') {
-      Text('功能迭代版：已接入解析下载、无损音视频合流、任务记录、历史记录、分享接收，以及原版 Go 网盘引擎的解析、下载与任务管理。Telegram/BT 等能力按原版命令逐步开放。')
+      Text('功能迭代版：已接入解析下载、无损音视频合流、任务记录、历史记录、分享接收，以及网盘、磁力、种子解析与下载任务管理。Telegram 等能力按原版命令逐步开放。')
         .fontSize(11)
         .fontColor($r('app.color.ds_text_muted'))
         .width('100%')
@@ -3913,7 +3970,7 @@ struct Index {
           .fontColor($r('app.color.ds_text_primary'))
           .layoutWeight(1)
           .maxLines(2)
-        Text('Go 网盘')
+        Text('网盘')
           .fontSize(10)
           .fontColor($r('app.color.ds_primary_text'))
           .backgroundColor($r('app.color.ds_selected_bg'))
@@ -4108,65 +4165,35 @@ struct Index {
   @Builder
   panPage() {
     Column({ space: 12 }) {
-      Column({ space: 6 }) {
+      if (this.panError.length > 0) {
         Row({ space: 8 }) {
-          Text('网盘 / BT · Go 引擎')
-            .fontSize(14)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.ds_text_primary'))
-            .layoutWeight(1)
-          Text(this.panReady ? ('已就绪 ' + this.panVersion) : (this.panStarting ? '正在按需启动…' : '未启动（首次使用自动启动）'))
-            .fontSize(11)
-            .fontColor(this.panReady ? $r('app.color.ds_success') : $r('app.color.ds_text_secondary'))
-        }
-        .width('100%')
-        if (this.panReady) {
-          Row({ space: 8 }) {
-            Text('下载限速（网盘/种子共用）')
-              .fontSize(12)
-              .fontColor($r('app.color.ds_text_secondary'))
-              .layoutWeight(1)
-            Select(this.panSpeedOptions())
-              .selected(this.panSpeedIndex())
-              .value(this.panSpeedLabel())
-              .font({ size: 12 })
-              .onSelect((index: number) => {
-                this.panChangeSpeed(index);
-              })
-          }
-          .width('100%')
-        }
-        if (!this.panReady && !this.panStarting) {
-          Button('启用网盘引擎')
-            .height(34)
+          Text(this.panError)
             .fontSize(12)
+            .fontColor($r('app.color.ds_error_text'))
+            .layoutWeight(1)
+          Button('重试')
+            .height(30)
+            .fontSize(11)
             .backgroundColor($r('app.color.ds_selected_bg'))
             .fontColor($r('app.color.ds_primary_text'))
             .onClick(() => {
               this.panEnsureStarted();
             })
         }
-        Text('原版 Go 内核负责协议解析、下载队列、暂停恢复、断点续传与完整性校验；仅负责统一展示和系统能力。')
-          .fontSize(11)
-          .fontColor($r('app.color.ds_text_muted'))
-          .width('100%')
-        if (this.panError.length > 0) {
-          Text(this.panError)
-            .fontSize(12)
-            .fontColor($r('app.color.ds_error_text'))
-            .width('100%')
-        }
-        if (this.panNotice.length > 0 && this.panError.length === 0) {
-          Text(this.panNotice)
-            .fontSize(12)
-            .fontColor($r('app.color.ds_primary_text'))
-            .width('100%')
-        }
+        .width('100%')
+        .padding(10)
+        .borderRadius(10)
+        .backgroundColor($r('app.color.ds_card_bg'))
       }
-      .width('100%')
-      .padding(12)
-      .borderRadius(12)
-      .backgroundColor($r('app.color.ds_card_bg'))
+      if (this.panNotice.length > 0 && this.panError.length === 0) {
+        Text(this.panNotice)
+          .fontSize(12)
+          .fontColor($r('app.color.ds_primary_text'))
+          .width('100%')
+          .padding(10)
+          .borderRadius(10)
+          .backgroundColor($r('app.color.ds_card_bg'))
+      }
 
       Column({ space: 8 }) {
         Text('分享 / 磁力 / 种子')
@@ -4228,7 +4255,7 @@ struct Index {
             })
         }
         .width('100%')
-        Text('本地种子通过系统文件选择器读取后交给原版 Go BT 引擎解析，可勾选文件后加入统一下载任务。')
+        Text('本地种子通过系统文件选择器读取后交给内置 BT 解析组件处理，可勾选文件后加入统一下载任务。')
           .fontSize(10)
           .fontColor($r('app.color.ds_text_muted'))
           .width('100%')
@@ -4546,12 +4573,6 @@ struct Index {
             .fontColor($r('app.color.ds_primary_text'))
             .width('100%')
         }
-        if (!this.panReady) {
-          Text('启动网盘引擎后可查看各平台登录状态；点击登录会调用原版登录命令，成功与否以引擎返回为准。')
-            .fontSize(11)
-            .fontColor($r('app.color.ds_text_muted'))
-            .width('100%')
-        }
         Text('登录与网页凭证：百度 / 夸克 / 123 支持扫码，也可网页登录后粘贴凭证；PikPak 在应用内打开网页授权登录。')
           .fontSize(10)
           .fontColor($r('app.color.ds_text_muted'))
@@ -4783,7 +4804,7 @@ struct Index {
             .width('100%')
         }
         if ((t.exportPath ?? '').length > 0) {
-          Text('已另存到所选目录：' + (t.exportPath ?? ''))
+          Text('已另存到所选目录：' + ExportService.displayPath(t.exportPath ?? ''))
             .fontSize(11)
             .fontColor($r('app.color.ds_success_text'))
             .width('100%')
@@ -4899,7 +4920,7 @@ struct Index {
     }, (t: DownloadTask, i: number) => t.id + '|' + t.state + '|' + t.progress + '|' + t.status + '|' + t.downloadedBytes)
     if (this.panTasks.length > 0) {
       Row({ space: 8 }) {
-        Text('Go 网盘任务（' + this.panTasks.length.toString() + '）')
+        Text('网盘任务（' + this.panTasks.length.toString() + '）')
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.ds_text_primary'))
@@ -4922,7 +4943,7 @@ struct Index {
           })
       }
       .width('100%')
-      Text('“删除任务与文件”只清理 Go 网盘任务的沙盒文件，不会删除通过另存/导出保存到其他目录的副本。')
+      Text('“删除任务与文件”只清理网盘任务的沙盒文件，不会删除通过另存/导出保存到其他目录的副本。')
         .fontSize(11)
         .fontColor($r('app.color.ds_text_muted'))
         .width('100%')
@@ -4963,7 +4984,7 @@ struct Index {
 
   private startBiliQr(): void {
     if (!this.ready) {
-      this.qrMsg = '内核尚未初始化';
+      this.qrMsg = '解析服务尚未初始化';
       return;
     }
     this.loginService.startQr();
@@ -4976,6 +4997,41 @@ struct Index {
   @Builder
   private settingsPage() {
     Column({ space: 10 }) {
+      Column({ space: 8 }) {
+        Text('下载限速')
+          .fontSize(14)
+          .fontColor($r('app.color.ds_text_primary'))
+          .width('100%')
+        Text('视频、网盘、磁力与种子任务统一使用该限速；保存后对新开始的任务生效。')
+          .fontSize(11)
+          .fontColor($r('app.color.ds_text_muted'))
+          .width('100%')
+        Row({ space: 8 }) {
+          Text('全局限速')
+            .fontSize(12)
+            .fontColor($r('app.color.ds_text_secondary'))
+            .layoutWeight(1)
+          Select(this.panSpeedOptions())
+            .selected(this.panSpeedIndex())
+            .value(this.panSpeedLabel())
+            .font({ size: 12 })
+            .onSelect((index: number) => {
+              this.panChangeSpeed(index);
+            })
+        }
+        .width('100%')
+        if (this.speedLimitNotice.length > 0) {
+          Text(this.speedLimitNotice)
+            .fontSize(11)
+            .fontColor($r('app.color.ds_primary_text'))
+            .width('100%')
+        }
+      }
+      .width('100%')
+      .padding(12)
+      .borderRadius(12)
+      .backgroundColor($r('app.color.ds_card_bg'))
+
       Column({ space: 8 }) {
         Text('B站登录（扫码）')
           .fontSize(14)
@@ -5286,7 +5342,7 @@ struct Index {
       .borderRadius(12)
       .backgroundColor($r('app.color.ds_card_bg'))
 
-      Text('原版的封面保存、弹幕版、字号、其他站点登录信息、内核更新与 Telegram 等设置仍在继续移植。')
+      Text('原版的封面保存、弹幕版、字号、其他站点登录信息、组件更新与 Telegram 等设置仍在继续移植。')
         .fontSize(11)
         .fontColor($r('app.color.ds_text_muted'))
         .width('100%')
@@ -5332,7 +5388,7 @@ struct Index {
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.ds_text_primary'))
           .width('100%')
-        Text('本版本是 HarmonyOS NEXT 原生应用，复用原版 Python 解析内核和 yt-dlp，界面使用 ArkUI 重写。')
+        Text('本版本是 HarmonyOS NEXT 原生应用，复用原版 Python 解析组件和 yt-dlp，界面使用 ArkUI 重写。')
           .fontSize(13)
           .fontColor($r('app.color.ds_text_secondary'))
           .width('100%')
@@ -5340,7 +5396,7 @@ struct Index {
           .fontSize(13)
           .fontColor($r('app.color.ds_text_secondary'))
           .width('100%')
-        Text('说明：视频解析/下载由内嵌 CPython + yt-dlp 负责；网盘、磁力与种子由原版 Go 网盘引擎负责（与视频内核在同一应用进程共存，互不干扰）。仍在继续完善：Telegram 登录与文件浏览、站点登录与 Cookie 导入、评论/弹幕、剪辑/GIF、图文/小说/合集选集、封面、主题字号与内核更新。')
+        Text('说明：视频解析/下载由内嵌 CPython + yt-dlp 负责；网盘、磁力与种子由内置下载模块负责（与视频解析在同一应用进程共存，互不干扰）。仍在继续完善：Telegram 登录与文件浏览、站点登录与 Cookie 导入、评论/弹幕、剪辑/GIF、图文/小说/合集选集、封面、主题字号与组件更新。')
           .fontSize(13)
           .fontColor($r('app.color.ds_text_secondary'))
           .width('100%')

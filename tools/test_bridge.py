@@ -146,6 +146,12 @@ def main():
         })
         assert reply == {"ok": True}, reply
         checks += 1
+        lim = invoke(bridge, "set_speed_limit", {"speed_limit_kb": 256})
+        assert lim["ok"] is True and lim["speed_limit_kb"] == 256, lim
+        assert bridge.STATE["speed_limit_kb"] == 256
+        lim = invoke(bridge, "set_speed_limit", {"speed_limit_kb": -5})
+        assert lim["ok"] is True and lim["speed_limit_kb"] == 0, lim
+        checks += 1
         assert invoke(bridge, "parse", {"url": "https://example.test/v"}) == {"ok": True}
         busy = invoke(bridge, "parse", {"url": "https://example.test/v2"})
         assert busy["ok"] is False and "已有任务" in busy["error"], busy

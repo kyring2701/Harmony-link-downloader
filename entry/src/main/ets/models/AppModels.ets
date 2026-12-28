@@ -239,4 +239,5 @@ export interface SettingsRec {
   defaultRes?: number;
   audioOnly?: boolean;
   audioQuality?: string;
+  speedLimitKB?: number;
 }

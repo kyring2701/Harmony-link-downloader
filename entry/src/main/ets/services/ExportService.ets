@@ -247,6 +247,27 @@ export class ExportService {
   }
 
   /** DOWNLOAD 目录 URI 需转换为本地路径后再创建其子文件。 */
+  /** 面向用户展示的可读位置；不改变持久化的完整 URI。 */
+  static displayPath(uriOrPath: string): string {
+    if (uriOrPath.length === 0) {
+      return '';
+    }
+    let text = uriOrPath;
+    if (text.startsWith('file://')) {
+      try {
+        text = decodeURIComponent(text);
+      } catch (e) {
+      }
+      const prefix = 'file://docs/storage/Users/currentUser/';
+      if (text.startsWith(prefix)) {
+        text = text.substring(prefix.length);
+      } else if (text.startsWith('file://')) {
+        text = text.substring(7);
+      }
+    }
+    return text;
+  }
+
   private static localPath(uriOrPath: string): string {
     return uriOrPath.startsWith('file://') ? new fileUri.FileUri(uriOrPath).path : uriOrPath;
   }

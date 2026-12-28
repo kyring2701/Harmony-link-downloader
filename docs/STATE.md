@@ -1,4 +1,4 @@
-# STATE — 2026-12-29（登录稳定性 + 视频/导出闭环 + 设置页整合）
+# STATE — 2026-12-29（登录稳定性 + 视频/导出闭环 + 设置页整合 + 全局限速）
 
 ## 环境与基线
 - 仓库 `/Users/jikaiyue/Documents/linkdown`，分支 `main`，本轮基线 `b6f4637aa2295b7e83f4ed7ebee5247e81a23cba`；`移植复盘.txt` 为用户文件，保留且不提交；`entry/.cxx/` 构建缓存不入库。
@@ -29,10 +29,16 @@
   - 设置页保留完整账号与登录区并过滤 UC/迅雷；网盘分区历史筛选不再显示 UC/迅雷/Telegram；上游 Go 10 Provider 编译注册不变。
   - 参照原版 Android 设置，百度/夸克/123 提供“网页登录 / 手动粘贴凭证”及对应帮助（BDUSS/STOKEN、drive-pc Cookie、authorToken），PikPak 保留应用内网页授权并显示“网页登录”按钮；模拟器实测弹窗文案与取消正常。
   - 覆盖安装后 123/百度/夸克账号仍显示“已保存登录信息（待联网校验）”，未被卸载/清空/退出；UC/迅雷卡片已隐藏。
+- **全局下载限速与界面清理（模拟器验证通过）**：
+  - 设置页顶部新增“下载限速”（不限速 / 256 KB/s / 512 KB/s / 1 / 2 / 5 / 10 / 20 MB/s），`settings.json` 持久化 `speedLimitKB`，强杀重启后保留；界面说明视频、网盘、磁力与种子任务统一使用该限速，新开始的任务生效。
+  - 视频 Python 路径新增 `set_speed_limit`：通过 yt-dlp `ratelimit` 注入、禁用 `_is_direct` 直通并把并发连接压到 1；关闭限速时恢复用户连接数偏好。设置变更同时调用 `PanService.saveSettings` 把 `speedLimitKB` 写入 Go 设置对象（`pan-engine/settings.json` 回读受应用沙箱权限限制，未直接验证该字段）。
+  - 正式 HAP 实测：在设置页选择 256 KB/s 后下载 B 站 66 kbps 音频（1,756,819 bytes），从开始下载到完成 7.72 s（约 234 KB/s 有效吞吐，符合 256 KB/s 上限）；重启后 256 KB/s 设置保留。
+  - 网盘服务不再显示“Go 引擎 / 启用网盘 / 就绪版本”卡片和按钮，应用冷启动自动拉起服务（`pan-native.log` 由 1346→1519 bytes 更新）；设置页仍显示 123/百度/夸克已保存账号并保留“刷新账号”“重新登录”“退出”，刷新后账号列表仍在且无 UC/迅雷入口；用户可见文案中的 Go/引擎/内核字样已改为“解析服务/网盘服务/内置 BT 解析组件”。
+  - 自动导出提示与任务卡片将导出 URI 解码为可读相对路径（如 `Download/com.videodl.app/【沉浸式开箱】华为nova_也阔了_？ (2).m4a`），`exportPath` 仍保存完整 URI；新增同名导出 `(2).m4a` 实测不覆盖旧文件。
 
 ## 当前产物与测试
-- 最新 HAP：`entry/build/default/outputs/default/entry-default-unsigned.hap`（63,476,397 bytes），已覆盖安装至 `127.0.0.1:5555` 并验证；PY_REV 见 `entry/src/main/ets/generated/PythonRev.ets`。
-- 自动测试：`tools/test_bridge.py` 20 checks；`tools/test_link_extract.py` 20 cases（含真实 B站分享文本/纯 URL/中文标点/Unicode 空白/多链接/重复/长查询）；`tools/test_store.mjs` 54 assertions；`tools/test_asset_key.mjs` 33 assertions；Go `TestNativeEventPipe` 8 tests PASS；`tools/check_parity.py` 91 rows/6 groups 通过；`tools/build_quiet.sh` 通过。
+- 最新 HAP：`entry/build/default/outputs/default/entry-default-unsigned.hap`（63,482,904 bytes），已覆盖安装至 `127.0.0.1:5555` 并验证；PY_REV 见 `entry/src/main/ets/generated/PythonRev.ets`。
+- 自动测试：`tools/test_bridge.py` 21 checks；`tools/test_speed_limit.py` 通过（限速注入/直通禁用/连接恢复/全局同步）；`tools/test_link_extract.py` 20 cases（含真实 B站分享文本/纯 URL/中文标点/Unicode 空白/多链接/重复/长查询）；`tools/test_store.mjs` 54 assertions；`tools/test_asset_key.mjs` 33 assertions；Go `TestNativeEventPipe` 8 tests PASS；`tools/check_parity.py` 91 rows/6 groups 通过；`tools/build_quiet.sh` 通过。
 
 ## 仍未完成/阻塞（需用户或外部条件）
 1. 真机验收（签名、锁屏/进程回收后台、网络切换、功耗、通知可视化）。

@@ -192,7 +192,7 @@ export class PanService {
       }
     };
     b.onFatal = (message: string) => {
-      this.error = '网盘引擎异常：' + message;
+      this.error = '网盘服务异常：' + message;
       this.onError(this.error);
     };
     b.onXunleiWeb = (req: PanXunleiWeb) => {
@@ -254,7 +254,7 @@ export class PanService {
       });
     }
     if (!this.bridge.ready) {
-      this.error = this.bridge.engineError.length > 0 ? this.bridge.engineError : '网盘引擎启动超时';
+      this.error = this.bridge.engineError.length > 0 ? this.bridge.engineError : '网盘服务启动超时';
       throw new Error(this.error);
     }
     this.version = this.bridge.version;

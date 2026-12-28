@@ -260,3 +260,7 @@ export interface PanXunleiReplyParams {
   id: string;
   webResult: Object;
 }
+
+export interface PanSpeedBudgetParams {
+  speedBudgetKB: number;
+}

@@ -13,6 +13,7 @@ import {
 import { DownloadStore } from '../stores/DownloadStore';
 import { PythonBridge } from './PythonBridge';
 import { ExportService } from './ExportService';
+import { MediaService } from './MediaService';
 
 export interface DownloadResult {
   taskId: string;
@@ -32,6 +33,8 @@ export class DownloadService {
   filesDir: string = '';
   wantSubs: boolean = true;
   saveDir: string = '';
+  private mediaBusy: boolean = false;
+  private mediaCancel: boolean = false;
 
   onTasksChanged: () => void = () => {};
   onActiveChanged: () => void = () => {};
@@ -322,6 +325,21 @@ export class DownloadService {
     this.syncContinuous();
   }
 
+  /** 从原版选项 choice JSON 中取转换目标（[kind, format, streams, convert, limit]）。 */
+  private convertOf(choice: string): string {
+    if (choice.length === 0) {
+      return '';
+    }
+    try {
+      const parsed = JSON.parse(choice) as Object[];
+      if (parsed.length >= 4 && typeof parsed[3] === 'string') {
+        return parsed[3] as string;
+      }
+    } catch (e) {
+    }
+    return '';
+  }
+
   private async handleDownload(data: PortData, taskId: string): Promise<void> {
     const id = taskId.length > 0 ? taskId : this.activeTaskId;
     const task = id.length > 0 ? this.store.get(id) : null;
@@ -378,7 +396,85 @@ export class DownloadService {
     let taskError = '';
     let merged = false;
     let mergeError = '';
-    if (files.length > 1) {
+    const convert = this.convertOf(choice);
+    if (files.length === 1 && (convert === 'm4a' || convert === 'mp3' || convert === 'flac')) {
+      const source = files[0];
+      const dir = data.task_dir ?? (task ? task.outDir : '');
+      if (id.length > 0) {
+        this.store.update(id, { state: DownloadTaskState.Merging, status: '正在处理音频…', speedBps: 0 });
+        this.onTasksChanged();
+      }
+      const info = MediaService.probe(source);
+      let codec = MediaService.audioCodecFor(convert, info);
+      if (convert === 'm4a' && codec.length === 0) {
+        taskStatus = '已下载（无法无损提取）';
+        taskState = DownloadTaskState.Failed;
+        taskError = '原音轨不是 AAC，无法无损提取为 M4A；原始文件已保留';
+        mergeError = taskError;
+      } else if (codec === 'libmp3lame' && MediaService.version().length === 0) {
+        taskStatus = '已下载（转换失败）';
+        taskState = DownloadTaskState.Failed;
+        taskError = '缺少音频编码器，原始文件已保留';
+        mergeError = taskError;
+      } else {
+        const slashPos = source.lastIndexOf('/');
+        let base = slashPos >= 0 ? source.substring(slashPos + 1) : source;
+        const dot = base.lastIndexOf('.');
+        if (dot > 0) {
+          base = base.substring(0, dot);
+        }
+        let output = dir + '/' + base + '.' + convert;
+        let ordinal = 1;
+        while (fs.accessSync(output)) {
+          output = dir + '/' + base + ' (' + ordinal.toString() + ').' + convert;
+          ordinal++;
+        }
+        this.mediaBusy = true;
+        this.mediaCancel = false;
+        const timer = setInterval(() => {
+          const p = MediaService.progress();
+          if (p.totalMs > 0 && id.length > 0) {
+            const pct = Math.max(0, Math.min(100, Math.round(p.doneMs * 100 / p.totalMs)));
+            this.store.update(id, { progress: pct, status: '正在处理音频 ' + pct.toString() + '%' });
+            this.onTasksChanged();
+          }
+        }, 400);
+        const result = await MediaService.process({
+          inputs: [source],
+          output: output,
+          audioOnly: true,
+          audioCodec: codec,
+          audioBitrate: convert === 'mp3' ? 192000 : 0,
+          start: 0,
+          duration: 0,
+          title: title
+        });
+        clearInterval(timer);
+        this.mediaBusy = false;
+        if (result.ok) {
+          files = [output];
+          taskStatus = convert === 'm4a' ? '已提取音频' : '已转换音频';
+          merged = true;
+          try {
+            fs.unlinkSync(source);
+          } catch (e) {
+          }
+        } else if (this.mediaCancel) {
+          taskStatus = '已取消处理';
+          taskState = DownloadTaskState.Cancelled;
+          taskError = '';
+          files = [source];
+          mergeError = '已取消';
+        } else {
+          taskStatus = '已下载（音频处理失败）';
+          taskState = DownloadTaskState.Failed;
+          taskError = '音频处理失败: ' + (result.error.length > 0 ? result.error : '未知错误') + '；原始文件已保留';
+          mergeError = taskError;
+          files = [source];
+        }
+        this.mediaCancel = false;
+      }
+    } else if (files.length > 1) {
       const dir = data.task_dir ?? (task ? task.outDir : '');
       if (id.length > 0) {
         this.store.update(id, { state: DownloadTaskState.Merging, status: '正在无损合并音视频…', speedBps: 0 });
@@ -410,7 +506,7 @@ export class DownloadService {
     const filename = slash >= 0 ? savePath.substring(slash + 1) : savePath;
     let exportPath = '';
     let exportNote = '';
-    if (taskState !== DownloadTaskState.Failed && this.saveDir.length > 0 && files.length > 0) {
+    if (taskState !== DownloadTaskState.Failed && taskState !== DownloadTaskState.Cancelled && this.saveDir.length > 0 && files.length > 0) {
       if (id.length > 0) {
         this.store.update(id, {
           state: DownloadTaskState.Exporting,
@@ -460,7 +556,9 @@ export class DownloadService {
       } catch (e) {
       }
       if (task) {
-        this.notifyTask(task, taskState === DownloadTaskState.Failed ? '合并失败：' + title : '下载完成：' + title,
+        const doneText = taskState === DownloadTaskState.Failed ? '合并失败：' + title :
+          (taskState === DownloadTaskState.Cancelled ? '已取消处理：' + title : '下载完成：' + title);
+        this.notifyTask(task, doneText,
           taskState === DownloadTaskState.Failed ? taskError :
             (exportNote.length > 0 ? exportNote : (files.length > 0 ? filename : '下载完成')));
       }
@@ -698,6 +796,17 @@ export class DownloadService {
       return;
     }
     try {
+      if (this.mediaBusy) {
+        this.mediaCancel = true;
+        MediaService.cancel();
+        this.onStatus('正在取消处理…');
+        if (this.activeTaskId.length > 0) {
+          this.store.update(this.activeTaskId, { status: '正在取消处理…', speedBps: 0 });
+          this.persistTasks();
+          this.onTasksChanged();
+        }
+        return;
+      }
       this.bridge.cancel();
       this.onStatus('正在取消…');
       if (this.activeTaskId.length > 0) {

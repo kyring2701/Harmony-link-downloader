@@ -10,6 +10,7 @@ import re
 import threading
 import time
 import traceback
+import weakref
 
 EVENTS = queue.Queue()
 RPC_JOBS = queue.Queue()
@@ -302,6 +303,21 @@ def _install_speed_limit_patch(ab):
         _log('speed limit patch unavailable: ' + traceback.format_exc())
         return False
 
+    # 活跃下载器集合：改限速时直接写入正在用的 params，yt-dlp 的 slow_down 每次都会读它，
+    # 因此不必等当前任务结束（也支持从「不限速」中途开启限速）。
+    active = weakref.WeakSet()
+    STATE['active_downloaders'] = active
+    from yt_dlp.downloader.common import FileDownloader
+    orig_slow_down = FileDownloader.slow_down
+
+    def tracked_slow_down(self, start_time, now, byte_counter):
+        active.add(self)
+        limit = int(STATE.get('speed_limit_kb') or 0)
+        self.params['ratelimit'] = limit * 1024 if limit > 0 else None
+        return orig_slow_down(self, start_time, now, byte_counter)
+
+    FileDownloader.slow_down = tracked_slow_down
+
     def limited_direct(f):
         if int(STATE.get('speed_limit_kb') or 0) > 0:
             return False
@@ -341,6 +357,59 @@ def _install_speed_limit_patch(ab):
     return True
 
 
+def _install_ohos_media_patch():
+    """让原版把音频转码/提取交给正式 HAP 进程内的 FFmpeg（libffmpegwrap.so）。
+
+    原版在 yt-dlp 下载后用 ffmpeg 可执行文件提取音轨、转 MP3/FLAC。鸿蒙应用沙箱不能
+    exec 外部可执行文件，因此这里只移除 yt-dlp 的 FFmpegExtractAudio 后处理器，
+    保留原版下载与选流逻辑；下载完成后由 ArkTS 调用进程内封装完成转换。
+    """
+    try:
+        from app.core import manager as mgr
+        orig_build_opts = mgr.DownloadManager._build_opts
+
+        def build_opts(self, task, logger):
+            opts = orig_build_opts(self, task, logger)
+            try:
+                conv = getattr(task.option, 'convert', '')
+                if conv in ('m4a', 'mp3', 'flac'):
+                    opts['postprocessors'] = [p for p in (opts.get('postprocessors') or [])
+                                              if not (isinstance(p, dict) and p.get('key') == 'FFmpegExtractAudio')]
+                    opts.pop('final_ext', None)
+            except Exception:
+                _log('ohos media opts patch: ' + traceback.format_exc())
+            return opts
+
+        mgr.DownloadManager._build_opts = build_opts
+        # m4a：原版提取音轨后只保留 .m4a。这里原样返回源文件，由 HAP 内的
+        # libffmpegwrap.so 做无损 AAC stream copy 后再发布 .m4a。
+        mgr.DownloadManager._extract_audio = lambda self, task, source: source
+        # 鸿蒙版具备进程内 FFmpeg：放开原版桌面端已有的 MP3 音频转换选项。
+        # 手机端 _usable 默认只放行 m4a/gif，这里在解析结果上追加原版 quality
+        # 生成的 MP3 选项，由封装层转码（不调用外部 ffmpeg 可执行文件）。
+        import android_bridge as ab
+        from app.core import quality as _quality
+        orig_phone_options = ab._phone_options
+
+        def phone_options(info):
+            info, opts = orig_phone_options(info)
+            if not any(getattr(o, 'convert', '') == 'mp3' for o in opts):
+                try:
+                    extra = _quality.build_options(info, ab._codec_pref, hdr=ab._show_hdr)
+                    for o in extra:
+                        if getattr(o, 'convert', '') == 'mp3':
+                            opts.append(o)
+                            break
+                except Exception:
+                    _log('ohos mp3 option: ' + traceback.format_exc())
+            return info, opts
+
+        ab._phone_options = phone_options
+        _log('ohos media patch installed')
+    except Exception:
+        _log('ohos media patch unavailable: ' + traceback.format_exc())
+
+
 def _set_speed_limit(payload):
     try:
         kb = int(payload.get('speed_limit_kb') or 0)
@@ -348,6 +417,20 @@ def _set_speed_limit(payload):
         kb = 0
     kb = max(0, min(kb, 1024 * 1024))
     STATE['speed_limit_kb'] = kb
+    active = STATE.get('active_downloaders')
+    if active is not None:
+        for downloader in list(active):
+            try:
+                downloader.params['ratelimit'] = kb * 1024 if kb > 0 else None
+            except Exception:
+                pass
+    # 多连接直链加速下载（app/fastdl.py）不经过 yt-dlp 的 slow_down：给它同一个限速值，
+    # 正在运行的 FastDownloader 也会在下一次读取时立即被节流；解除限速后恢复原读取块。
+    try:
+        import app.fastdl as _fastdl
+        _fastdl.set_rate_limit(kb * 1024 if kb > 0 else 0)
+    except Exception:
+        _log('fastdl rate apply error: ' + traceback.format_exc())
     fn = STATE.get('apply_connections')
     if callable(fn):
         fn()
@@ -382,6 +465,7 @@ def _do_init(payload):
                  connections=preferred_connections, speed_limit_kb=0)
     os.makedirs(STATE['downloads'], exist_ok=True)
     _install_speed_limit_patch(ab)
+    _install_ohos_media_patch()
     _set_speed_limit({'speed_limit_kb': payload.get('speed_limit_kb', 0)})
     _log('initialized core; yt-dlp=' + str(getattr(getattr(__import__('app'), 'branding', None), 'VERSION', '')))
     return {'ok': True}

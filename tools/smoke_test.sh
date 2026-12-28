@@ -38,16 +38,16 @@ if [ -z "$TARGET" ]; then
   exit 2
 fi
 echo "== device smoke ($TARGET) =="
-"$HDC" -t "$TARGET" shell aa start -b com.videodl.app -a EntryAbility >/dev/null 2>&1 || {
+"$HDC" -t "$TARGET" shell aa start -b com.videodl.app.ohos -a EntryAbility >/dev/null 2>&1 || {
   echo "FAIL aa start EntryAbility"; exit 1;
 }
 sleep 3
-pid="$("$HDC" -t "$TARGET" shell pidof com.videodl.app 2>/dev/null | tr -d '\r\n ' || true)"
+pid="$("$HDC" -t "$TARGET" shell pidof com.videodl.app.ohos 2>/dev/null | tr -d '\r\n ' || true)"
 if [ -z "$pid" ]; then
-  echo "FAIL com.videodl.app is not running after launch"
+  echo "FAIL com.videodl.app.ohos is not running after launch"
   exit 1
 fi
-echo "OK   com.videodl.app pid=$pid"
+echo "OK   com.videodl.app.ohos pid=$pid"
 if "$HDC" -t "$TARGET" shell uitest dumpLayout -p /data/local/tmp/linkdown_layout.json >/dev/null 2>&1; then
   "$HDC" -t "$TARGET" file recv /data/local/tmp/linkdown_layout.json .build/layout.json >/dev/null 2>&1 || true
   if [ -f .build/layout.json ] && grep -q '链接\|解析\|设置' .build/layout.json; then

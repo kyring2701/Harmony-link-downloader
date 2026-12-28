@@ -239,6 +239,9 @@ struct Index {
   private panInitializing: boolean = false;
   private panStartTask: Promise<boolean> | null = null;
   private speedLimitLoaded: boolean = false;
+  private budgetPy: number = -1;
+  private budgetGo: number = -1;
+  private startupAt: number = Date.now();
   private panChildrenMap: Map<string, PanEntry[]> = new Map<string, PanEntry[]>();
   private panPersistedTotal: number = 0;
   private panTokenProvider: string = '';
@@ -264,10 +267,16 @@ struct Index {
     this.bindService();
     this.bindLogin();
     this.bindPan();
+    this.startupAt = Date.now();
+    console.info('[startup] about_to_appear');
     this.timer = setInterval(() => {
       this.poll();
     }, 400);
-    this.boot();
+    // 首页先完成首帧渲染，再延迟启动 CPython/Go，避免初始化阻塞首页显示。
+    setTimeout(() => {
+      console.info('[startup] boot_begin ms=' + (Date.now() - this.startupAt).toString());
+      this.boot();
+    }, 80);
   }
 
   aboutToDisappear(): void {
@@ -293,7 +302,7 @@ struct Index {
       const zipPath = filesDir + '/python312.zip';
       const marker = pyHome + '/.rev_' + PY_REV;
       if (!fs.accessSync(marker)) {
-        this.status = '复制 Python 运行时…';
+        this.status = '正在准备下载功能…';
         const data = await ctx.resourceManager.getRawFileContent('python312.zip');
         const zipFile = fs.openSync(zipPath, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
         fs.writeSync(zipFile.fd, data.buffer as ArrayBuffer);
@@ -302,23 +311,28 @@ struct Index {
           fs.rmdirSync(pyHome);
         }
         fs.mkdirSync(pyHome, true);
-        this.status = '首次解压 Python 运行时与解析服务…';
+        this.status = '首次启动准备中，请稍候…';
         await zlib.decompressFile(zipPath, pyHome);
         const markFile = fs.openSync(marker, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
         fs.writeSync(markFile.fd, 'ok');
         fs.closeSync(markFile.fd);
       }
 
-      this.status = '启动内嵌 CPython 与解析服务…';
+      this.status = '正在准备下载功能…';
+      const tRuntime = Date.now();
       const initRes = this.bridge.initRuntime(pyHome);
       if (initRes !== 'OK') {
         throw new Error(initRes);
       }
+      const tCore = Date.now();
       const initAck = this.bridge.initCore(filesDir, ctx.cacheDir, this.connections, this.codecPref, this.showHdr,
         this.speedLimitKB);
       if (!initAck.ok) {
         throw new Error(initAck.error ?? '解析服务初始化失败');
       }
+      console.info('[startup] py_runtime_ms=' + (tCore - tRuntime).toString() +
+        ' py_core_ms=' + (Date.now() - tCore).toString() +
+        ' python_ready_ms=' + (Date.now() - this.startupAt).toString());
       this.ready = true;
       this.service.filesDir = filesDir;
       this.service.saveDir = this.saveDir;
@@ -332,11 +346,18 @@ struct Index {
       await this.restoreSaveDirectory();
       this.refreshBiliStatus();
       // 网盘 / BT 服务随应用自动就绪，用户无需手动启用
-      this.panEnsureStarted();
+      const tPan = Date.now();
+      this.panEnsureStarted().then((ok: boolean) => {
+        console.info('[startup] pan_ready_ms=' + (Date.now() - this.startupAt).toString() +
+          ' pan_start_wait_ms=' + (Date.now() - tPan).toString() + ' ok=' + (ok ? '1' : '0'));
+        this.syncSpeedBudget(true);
+      }).catch(() => {
+        console.info('[startup] pan_failed ms=' + (Date.now() - this.startupAt).toString());
+      });
       this.consumeShared();
     } catch (e) {
       const err = e as BusinessError;
-      this.status = '初始化失败: ' + (err.message ?? String(e));
+      this.status = '启动失败，请重试: ' + (err.message ?? String(e));
     }
   }
 
@@ -362,6 +383,7 @@ struct Index {
     if (this.panReady || this.panInitializing) {
       this.pan.pumpEvents();
     }
+    this.syncSpeedBudget();
     if (!this.panReady && !this.panStarting && this.page === 'tasks' && this.panPersistedTotal > 0) {
       this.panEnsureStarted();
     }
@@ -384,6 +406,7 @@ struct Index {
       this.activeTaskId = svc.activeTaskId;
       this.activeKey = svc.activeKey;
       this.activeIndex = svc.activeIndex;
+      this.syncSpeedBudget();
     };
     svc.onStatus = (text: string) => {
       this.status = text;
@@ -555,6 +578,8 @@ struct Index {
           '已加入下载队列';
         this.autoQueue = false;
       } else if (this.cards.length > 0) {
+        // 解析成功后清空输入框；解析结果卡片自身带来源 URL，后续粘贴不会与旧链接拼接。
+        this.url = '';
         this.status = blocked > 0 ?
           ('解析成功，但有 ' + blocked.toString() + ' 个内容没有可用音频流，未自动回退为完整视频；请手动选择格式或关闭仅音频') :
           (total > 1 ? ('批量解析完成：成功 ' + okCount + ' / ' + total + ' 个链接，共 ' +
@@ -795,6 +820,7 @@ struct Index {
       this.panSettings = p.settings;
       this.panCaptchas = p.captchas.slice();
       this.service.refreshBackground();
+      this.syncSpeedBudget();
     };
     p.onReady = () => {
       this.panReady = true;
@@ -804,6 +830,7 @@ struct Index {
       this.panAccounts = p.accounts.slice();
       this.panCaptchas = p.captchas.slice();
       this.service.refreshBackground();
+      this.syncSpeedBudget();
     };
     p.onNotice = (message: string) => {
       this.panNotice = message;
@@ -827,6 +854,7 @@ struct Index {
     p.onTaskRemoved = () => {
       this.panTasks = p.taskList();
       this.service.refreshBackground();
+      this.syncSpeedBudget();
     };
     p.onXunleiWeb = (req: PanXunleiWeb) => {
       // 迅雷适配已移除；若收到原版引擎的事件直接回复失败，避免原版请求悬挂
@@ -915,6 +943,41 @@ struct Index {
     ];
   }
 
+  /**
+   * 跨引擎全局限速协调：总限速由应用统一持有。仅一个引擎活动时它独占；Python 视频与
+   * Go 网盘/BT 同时活动时对半分配（Go 引擎内部再在 BT 与网盘 HTTP 之间按任务分配）。
+   * 不重写下载器，只调用两边已有的限速接口；运行时预算不落盘，重启后由设置恢复。
+   */
+  private syncSpeedBudget(force: boolean = false): void {
+    const total = Math.max(0, Math.floor(this.speedLimitKB));
+    const pyActive = this.ready && this.service.busy;
+    const goActive = this.panReady && this.panActiveCount() > 0;
+    let py = total;
+    let go = total;
+    if (total > 0 && pyActive && goActive) {
+      py = Math.max(1, Math.floor(total / 2));
+      go = total - py;
+    }
+    if (this.ready && (force || py !== this.budgetPy)) {
+      try {
+        const ack = this.bridge.setSpeedLimitKB(py);
+        if (ack.ok) {
+          this.budgetPy = py;
+        }
+      } catch (e) {
+      }
+    }
+    if (this.panReady && (force || go !== this.budgetGo)) {
+      const next = go;
+      this.budgetGo = next;
+      this.pan.setSpeedBudgetKB(next).catch(() => {
+        if (this.budgetGo === next) {
+          this.budgetGo = -1;
+        }
+      });
+    }
+  }
+
   private panSpeedIndex(): number {
     const limits: number[] = [0, 256, 512, 1024, 2048, 5120, 10240, 20480];
     for (let i = 0; i < limits.length; i++) {
@@ -941,12 +1004,6 @@ struct Index {
     this.persistSettings();
     this.speedLimitNotice = '正在保存…';
     try {
-      if (this.ready) {
-        const ack = this.bridge.setSpeedLimitKB(kb);
-        if (!ack.ok) {
-          throw new Error(ack.error ?? '视频下载限速设置失败');
-        }
-      }
       if (this.panReady) {
         const prev = this.panSettings;
         const next: PanSettings = {
@@ -957,7 +1014,8 @@ struct Index {
         await this.pan.saveSettings(next);
         this.panSettings = this.pan.settings;
       }
-      this.speedLimitNotice = '已保存：' + this.panSpeedLabel() + '（新开始的任务生效）';
+      this.syncSpeedBudget(true);
+      this.speedLimitNotice = '已保存：' + this.panSpeedLabel() + '（立即生效）';
     } catch (e) {
       const err = e as Error;
       this.speedLimitNotice = '保存限速失败：' + (err.message ?? String(e));
@@ -1000,12 +1058,6 @@ struct Index {
           this.speedLimitKB = this.panSettings.speedLimitKB;
           this.speedLimitLoaded = true;
           this.persistSettings();
-          if (this.ready) {
-            try {
-              this.bridge.setSpeedLimitKB(this.speedLimitKB);
-            } catch (e) {
-            }
-          }
         }
       } else if (this.panSettings.speedLimitKB !== this.speedLimitKB) {
         try {
@@ -1022,10 +1074,11 @@ struct Index {
           this.speedLimitNotice = '同步网盘下载限速失败：' + (err.message ?? String(e));
         }
       }
+      this.syncSpeedBudget(true);
       return true;
     } catch (e) {
       const err = e as Error;
-      this.panError = '网盘服务启动失败：' + (err.message ?? String(e));
+      this.panError = '网盘功能暂时不可用：' + (err.message ?? String(e));
       return false;
     } finally {
       this.panStarting = false;
@@ -5388,7 +5441,7 @@ struct Index {
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.ds_text_primary'))
           .width('100%')
-        Text('本版本是 HarmonyOS NEXT 原生应用，复用原版 Python 解析组件和 yt-dlp，界面使用 ArkUI 重写。')
+        Text('本版本是 HarmonyOS NEXT 原生应用，界面使用 ArkUI 重写。')
           .fontSize(13)
           .fontColor($r('app.color.ds_text_secondary'))
           .width('100%')
@@ -5396,7 +5449,7 @@ struct Index {
           .fontSize(13)
           .fontColor($r('app.color.ds_text_secondary'))
           .width('100%')
-        Text('说明：视频解析/下载由内嵌 CPython + yt-dlp 负责；网盘、磁力与种子由内置下载模块负责（与视频解析在同一应用进程共存，互不干扰）。仍在继续完善：Telegram 登录与文件浏览、站点登录与 Cookie 导入、评论/弹幕、剪辑/GIF、图文/小说/合集选集、封面、主题字号与组件更新。')
+        Text('说明：视频解析下载与网盘、磁力、种子下载均在应用内完成。仍在继续完善：Telegram 登录与文件浏览、站点登录与 Cookie 导入、评论/弹幕、剪辑/GIF、图文/小说/合集选集、封面、主题字号与组件更新。')
           .fontSize(13)
           .fontColor($r('app.color.ds_text_secondary'))
           .width('100%')

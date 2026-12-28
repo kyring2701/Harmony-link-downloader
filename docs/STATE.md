@@ -1,4 +1,16 @@
-# STATE — 2026-12-29（登录稳定性 + 视频/导出闭环 + 设置页整合 + 全局限速）
+# STATE — 2026-12-29（基线 7f80bbd：FFmpeg 原生正式集成 + 媒体处理 + 全局限速/下载验收）
+
+## 本轮结果（基线 7f80bbd）
+- **进程内 FFmpeg 正式集成（模拟器 L1–L6 分项验证）**：FFmpeg 7.1.1（LGPL-2.1-or-later，无 GPL/nonfree）+ LAME 3.100（LGPL-2.0-or-later，仅 libmp3lame）由 `tools/ohos_ffmpeg/build.sh` 用 OHOS NDK clang 交叉编译，静态链接为 `entry/src/main/cpp/libs/arm64-v8a/libffmpegcore.so`（约 3.3 MB），经 `ffmpegwrap_napi.cpp` / `MediaService.ets` 接入 `DownloadService`；不依赖外部可执行文件、不默认转码。
+- **媒体处理验证**：真实生成测试媒体与本轮真实下载媒体均通过 FFmpeg 完整解码校验：B 站 1080P H.264+AAC 合流产物 1920×1080 / 24fps / 3:28.11 / AAC 48 kHz 立体声（42.4 MB），抖音 1080×1920 / 60fps / 10.05s（18.6 MB）；仅音频提取 M4A（AAC copy）、MP3（libmp3lame）及常用封装（MP4/MKV/MOV/MP3/ADTS/FLAC/OGG/Opus/WAV/MPEGTS；视频 stream copy）已接入，输出原子写入 `.part` 后改名、失败保留原下载文件；在正式 HAP 上完成 `source.mp4` → M4A（`已提取音频`，96,951 bytes）与 MP3（`已转换音频`，146,137 bytes）真实任务，M4A 在任务页播放验证；B 站合流产物已验证播放及“导出 / 另存为”保存到系统 Download，重名保护沿用既有导出逻辑。剪辑/GIF/字幕压制/弹幕烧录/通用视频转码不在本轮实现范围。
+- **全局限速（部分验证，用户叫停完整矩阵）**：Python 侧对活动下载器动态改写 `params['ratelimit']` 并同步 FastDownloader 令牌桶；Go 侧新增运行时 `setSpeedBudgetKB` 且不落盘，由首页 `syncSpeedBudget` 按活动任务把总限速拆分给 Python/Go，解除限速恢复原连接数偏好。host `tools/test_speed_fastdl.py` 通过（256 KiB/s 实测 256.0/255.9，1024 KiB/s 实测 1023.9/1023.4，1024→256→不限速动态切换 1020→315→瞬时恢复）；模拟器 Python 实测 M4A 256 KB/s 为 253.5 KiB/s、M4A 1 MB/s 为 980.8 KiB/s、视频 1 MB/s 为 1003.7 KiB/s。**未完成**：Python+Go 同时下载、多任务并发、BT 限速、处理中动态改限速、强杀重启恢复的完整实测；`tools/test_speed_limit.py` 在本机因缺 host `yt_dlp` 未能运行。不能据此宣称全引擎叠加超限已消除。
+- **下载平台验收（模拟器正式 HAP）**：B 站公开视频解析/下载/AVMuxer 合流/系统导出/完整解码通过；抖音公开视频解析/下载/完整解码通过；百度网盘（账号登录后）公开分享目录解析→选择 `666.zip`→下载完成→应用 MD5 校验通过，沙箱文件 150 B、MD5 `6aba7b710fb46b051a28fb8627361155` 与拉取到 host 的文件一致；123 云盘公开分享链接解析与目录列表通过（559.7 MB），下载失败为 123 账号/分享者自用下载流量耗尽（错误码 5113），属外部配额阻塞；视频号解析失败：需先登录腾讯元宝，当前 Harmony UI 未接入元宝网页登录（错误文案提到的「登录元宝」按钮不存在），列为缺口。
+- **输入框修复（模拟器验证通过）**：解析成功清空输入框，连续解析 B 站、抖音无需重启，第二次不会拼接旧 URL；清空后从解析结果下载抖音，任务 `sourceUrl` 仍正确。
+- **构建**：最新 HAP `entry/build/default/outputs/default/entry-default-unsigned.hap` 为 67,051,183 bytes（baseline 63,482,904 bytes 起净增约 3.57 MB；含 `libffmpegcore.so` 及 Python 修正），已覆盖安装到 `127.0.0.1:5555`，账号与任务数据保留。模拟器当前进程（Python+Go 已启动、空闲）RSS 337,880 KB、CPU 3%；冷启动分阶段耗时/轮询频率未做完整基准。
+- **自动测试**：`check_parity.py` 通过（91 行）；`test_bridge.py` 21 项通过；`test_speed_fastdl.py` 通过；`smoke_test.sh` 进程存活通过（布局文案 WARN）；Go `go test` 因 vendor/modules.txt 与 go.mod 不一致未直接运行（`tools/build_pan_engine.sh` 构建通过并被装载，Baidu 下载已在模拟器通过）。
+- **新增/修改文件**：`tools/ohos_ffmpeg/`、`entry/src/main/cpp/ffmpegwrap_napi.cpp`、`entry/src/main/cpp/types/libffmpegwrap/`、`entry/src/main/cpp/libs/arm64-v8a/libffmpegcore.so`、`MediaService.ets`、`tools/test_speed_fastdl.py`；桥接/Go 限速预算/`DownloadService`/`Index.ets`/`python/bridge.py`/`app/fastdl.py`/`repack_python_zip.sh`；`AppScope/app.json5` bundle 改为 `com.videodl.app.ohos` 便于与 Android 版共存，应用名保持鸿蒙测试版命名。
+
+## 上一轮记录（历史，部分状态已被上节替代）
 
 ## 环境与基线
 - 仓库 `/Users/jikaiyue/Documents/linkdown`，分支 `main`，本轮基线 `b6f4637aa2295b7e83f4ed7ebee5247e81a23cba`；`移植复盘.txt` 为用户文件，保留且不提交；`entry/.cxx/` 构建缓存不入库。

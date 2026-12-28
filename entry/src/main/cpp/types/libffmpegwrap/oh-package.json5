@@ -1,0 +1,6 @@
+{
+  "name": "libffmpegwrap.so",
+  "version": "1.0.0",
+  "description": "In-process OHOS FFmpeg media helper",
+  "types": "./index.d.ts"
+}

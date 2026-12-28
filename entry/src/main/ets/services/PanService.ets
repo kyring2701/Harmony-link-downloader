@@ -234,6 +234,7 @@ export class PanService {
   }
 
   private async doStart(ctx: common.UIAbilityContext, filesDir: string, defaultDownloadDir: string, appVersion: string): Promise<void> {
+    const startedAt = Date.now();
     this.error = '';
     this.dataDir = filesDir + '/pan-engine';
     this.downloadDir = defaultDownloadDir;
@@ -254,7 +255,7 @@ export class PanService {
       });
     }
     if (!this.bridge.ready) {
-      this.error = this.bridge.engineError.length > 0 ? this.bridge.engineError : '网盘服务启动超时';
+      this.error = this.bridge.engineError.length > 0 ? this.bridge.engineError : '网盘功能启动超时';
       throw new Error(this.error);
     }
     this.version = this.bridge.version;
@@ -286,6 +287,7 @@ export class PanService {
     } catch (e) {
     }
     this.pumpEvents();
+    console.info('[startup] pan_engine_ready ms=' + (Date.now() - startedAt).toString());
     this.onReady();
     this.emitChanged();
   }
@@ -403,6 +405,15 @@ export class PanService {
       out.push(id);
     }
     return out;
+  }
+
+  /** 运行时引擎带宽预算（KB/s），仅供应用内跨引擎协调器调用；不写入用户设置。 */
+  async setSpeedBudgetKB(kb: number): Promise<void> {
+    if (!this.ready) {
+      return;
+    }
+    const p: Record<string, number> = { 'speedBudgetKB': kb };
+    await this.call('setSpeedBudget', p, 8000);
   }
 
   async saveSettings(next: PanSettings): Promise<void> {

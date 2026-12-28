@@ -20,4 +20,4 @@ if [ ! -f "$HAP" ]; then
 fi
 echo "target: $TARGET"
 "$HDC" -t "$TARGET" install -r "$HAP" 2>&1 | tail -3
-"$HDC" -t "$TARGET" shell aa start -b com.videodl.app -a EntryAbility 2>&1 | tail -2
+"$HDC" -t "$TARGET" shell aa start -b com.videodl.app.ohos -a EntryAbility 2>&1 | tail -2

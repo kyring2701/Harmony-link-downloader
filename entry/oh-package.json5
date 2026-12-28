@@ -7,6 +7,7 @@
   "license": "UNLICENSED",
   "dependencies": {
     "liblinkdown.so": "file:./src/main/cpp/types/liblinkdown",
-    "libpanbridge.so": "file:./src/main/cpp/types/libpanbridge"
+    "libpanbridge.so": "file:./src/main/cpp/types/libpanbridge",
+    "libffmpegwrap.so": "file:./src/main/cpp/types/libffmpegwrap"
   }
 }

@@ -121,7 +121,7 @@ tools/install_debug.sh          # 需已有在线的鸿蒙模拟器；会安装�
 HDC=/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/hdc
 $HDC list targets
 $HDC -t <serial> install -r entry/build/default/outputs/default/entry-default-unsigned.hap
-$HDC -t <serial> shell aa start -b com.videodl.app -a EntryAbility
+$HDC -t <serial> shell aa start -b com.videodl.app.ohos -a EntryAbility
 ```
 
 `dist/` 被 git 忽略，其中的旧本地包不代表最新构建，也不随仓库提供；仓库当前不发布预编译 HAP Release，请以本地重新构建的 `entry/build/default/outputs/default/entry-default-unsigned.hap` 为准（模拟器开发用未签名包）。

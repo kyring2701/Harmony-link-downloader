@@ -21,3 +21,10 @@ target_link_libraries(panbridge PUBLIC
     libhilog_ndk.z.so
 )
 set_target_properties(panbridge PROPERTIES BUILD_RPATH "$ORIGIN")
+
+add_library(ffmpegwrap SHARED ffmpegwrap_napi.cpp)
+target_link_libraries(ffmpegwrap PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/libs/arm64-v8a/libffmpegcore.so
+    libace_napi.z.so
+)
+set_target_properties(ffmpegwrap PROPERTIES BUILD_RPATH "$ORIGIN")

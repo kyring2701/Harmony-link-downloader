@@ -6,18 +6,24 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ZIP="$ROOT/entry/src/main/resources/rawfile/python312.zip"
 BRIDGE="$ROOT/python/bridge.py"
-python3 - "$ZIP" "$BRIDGE" "$ROOT" <<'PY'
+FASTDL="$ROOT/app/fastdl.py"
+python3 - "$ZIP" "$BRIDGE" "$FASTDL" "$ROOT" <<'PY'
 import sys, zipfile, hashlib, os, shutil
-zip_path, bridge_path, root = sys.argv[1:4]
+zip_path, bridge_path, fastdl_path, root = sys.argv[1:5]
 bridge_name = 'lib/python3.12/site-packages/bridge.py'
 source = open(bridge_path, 'rb').read()
 compile(source, bridge_path, 'exec')
+fastdl_name = 'lib/python3.12/site-packages/app/fastdl.py'
+fastdl_source = open(fastdl_path, 'rb').read()
+compile(fastdl_source, fastdl_path, 'exec')
 with zipfile.ZipFile(zip_path, 'r') as zf:
     infos = zf.infolist()
     data = {i.filename: zf.read(i.filename) for i in infos}
 if bridge_name not in data:
     raise SystemExit('missing %s in %s' % (bridge_name, zip_path))
 data[bridge_name] = source
+if fastdl_name in data:
+    data[fastdl_name] = fastdl_source
 tmp = zip_path + '.tmp'
 with zipfile.ZipFile(tmp, 'w') as zf:
     for old in infos:

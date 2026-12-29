@@ -1,0 +1,68 @@
+diff --git a/pan/cmd/pan-engine/main.go b/pan/cmd/pan-engine/main.go
+index b43d590..47e407f 100644
+--- a/pan/cmd/pan-engine/main.go
++++ b/pan/cmd/pan-engine/main.go
+@@ -160,27 +160,28 @@ type request struct {
+ 
+ // params 是所有方法参数的并集（各方法只用到其中几个）。
+ type params struct {
+-	WebResult  xunlei.Result    `json:"webResult"`
+-	Text       string           `json:"text"`
+-	Link       share.Link       `json:"link"`
+-	Pwd        string           `json:"pwd"`
+-	SessionID  string           `json:"sessionId"`
+-	DirID      string           `json:"dirId"`
+-	Entries    []share.Entry    `json:"entries"`
+-	SaveDir    string           `json:"saveDir"`
+-	Provider   string           `json:"provider"`
+-	LoginID    string           `json:"loginId"`
+-	QRID       string           `json:"qrId"`
+-	Token      string           `json:"token"`
+-	ID         string           `json:"id"`
+-	IDs        []string         `json:"ids"`
+-	DeleteFile bool             `json:"deleteFile"`
+-	Force      bool             `json:"force"`
+-	Code       string           `json:"code"`
+-	Settings   *config.Settings `json:"settings"`
+-	Request    int64            `json:"request"`
+-	Sizes      []int64          `json:"sizes"`
+-	Folders    int              `json:"folders"`
++	WebResult     xunlei.Result    `json:"webResult"`
++	Text          string           `json:"text"`
++	Link          share.Link       `json:"link"`
++	Pwd           string           `json:"pwd"`
++	SessionID     string           `json:"sessionId"`
++	DirID         string           `json:"dirId"`
++	Entries       []share.Entry    `json:"entries"`
++	SaveDir       string           `json:"saveDir"`
++	Provider      string           `json:"provider"`
++	LoginID       string           `json:"loginId"`
++	QRID          string           `json:"qrId"`
++	Token         string           `json:"token"`
++	ID            string           `json:"id"`
++	IDs           []string         `json:"ids"`
++	DeleteFile    bool             `json:"deleteFile"`
++	Force         bool             `json:"force"`
++	Code          string           `json:"code"`
++	Settings      *config.Settings `json:"settings"`
++	Request       int64            `json:"request"`
++	Sizes         []int64          `json:"sizes"`
++	SpeedBudgetKB *int64           `json:"speedBudgetKB"`
++	Folders       int              `json:"folders"`
+ 	// 下载重复时，仅明确同意再下一份才回传之前的批次编号。
+ 	RepeatBatch string `json:"repeatBatch"`
+ 	// Telegram
+@@ -413,6 +414,13 @@ var methods = map[string]method{
+ 	"getSettings": {inline: false, run: func(s *server, ctx context.Context, p params) (any, error) {
+ 		return s.core.Queue.Settings(), nil
+ 	}},
++	"setSpeedBudget": {inline: true, run: func(s *server, ctx context.Context, p params) (any, error) {
++		if p.SpeedBudgetKB == nil {
++			return nil, errors.New("缺少 speedBudgetKB")
++		}
++		s.core.Queue.SetSpeedBudgetKB(*p.SpeedBudgetKB)
++		return nil, nil
++	}},
+ 	"saveSettings": {inline: false, run: func(s *server, ctx context.Context, p params) (any, error) {
+ 		if p.Settings == nil {
+ 			return nil, errors.New("缺少设置")

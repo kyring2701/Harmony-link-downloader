@@ -1,0 +1,71 @@
+diff --git a/app/fastdl.py b/app/fastdl.py
+index 6acd227..391f43a 100644
+--- a/app/fastdl.py
++++ b/app/fastdl.py
+@@ -32,6 +32,36 @@ MB = 1024 * KB
+ RETRY_STEP = 0.5            # 一条连接断了：第几次连着断，就隔几个这么多秒再连（最多 6 个）
+ GOT_SOME = 16 * KB          # 一条连接断之前至少收到这么多，才算有进展（每次只给几个字节就断的，不能一直试下去）
+ 
++# HarmonyOS 限速：应用内跨引擎协调器可通过 set_rate_limit() 给加速下载器设置共享令牌桶。
++# 默认 0（不限速），不改变上游原有行为；限速生效时把读取块缩小，变慢时也能及时响应取消。
++_rate_bps = 0
++_rate_next = 0.0
++_rate_lock = threading.Lock()
++
++
++def set_rate_limit(bytes_per_sec):
++    global _rate_bps, _rate_next
++    with _rate_lock:
++        _rate_bps = max(0, int(bytes_per_sec or 0))
++        _rate_next = 0.0
++
++
++def _throttle(n):
++    global _rate_next
++    if n <= 0 or _rate_bps <= 0:
++        return
++    with _rate_lock:
++        bps = _rate_bps
++        if bps <= 0:
++            return
++        now = time.monotonic()
++        if _rate_next < now:
++            _rate_next = now
++        _rate_next += n / float(bps)
++        delay = _rate_next - now
++    if delay > 0:
++        time.sleep(delay)
++
+ 
+ class Cancelled(Exception):
+     pass
+@@ -1064,12 +1094,13 @@ class FastDownloader:
+                         self.check_part(f, create=True)
+                         while block:
+                             self._check_cancel()
++                            _throttle(len(block))
+                             f.write(block)
+                             with self._lock:
+                                 self.done += len(block)
+                                 self.fetched += len(block)
+                             self._report()
+-                            block = resp.read(256 * KB)
++                            block = resp.read(64 * KB if _rate_bps > 0 else 256 * KB)
+                 finally:
+                     resp.close()
+                 if exact and self.done != exact:
+@@ -1546,11 +1577,14 @@ class FastDownloader:
+                         raise Cancelled()
+                     return
+                 seg.want = bs
++                if _rate_bps > 0 and bs > 64 * KB:
++                    bs = 64 * KB
+                 t_read = time.monotonic()
+                 block = resp.read(bs)
+                 if not block:
+                     break
+                 dt = time.monotonic() - t_read
++                _throttle(len(block))
+                 # 读取块大小自适应：慢时用小块（能及时发现），快时用大块（省 CPU）。最大 256KB：突然变慢时，一块也不会等太久
+                 if dt > 0.4:
+                     bs = KB

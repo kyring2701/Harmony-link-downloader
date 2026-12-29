@@ -20,17 +20,30 @@ OUT_DIR="$BASE/out"
 LOG_DIR="$BASE/logs"
 MANIFEST="$ROOT/entry/libs/arm64-v8a/libpanengine.sha256"
 TARGET="$ROOT/entry/libs/arm64-v8a/libpanengine.so"
-SRC_HASH="$(cd "$ROOT" && find pan -type f \( -name '*.go' -o -name 'go.mod' -o -name 'go.sum' \) -print0 | sort -z | xargs -0 shasum -a 256 | shasum -a 256 | awk '{print $1}')"
-if [ -f "$TARGET" ] && [ -f "$MANIFEST" ] && [ "$(awk '{print $1}' "$MANIFEST")" = "$SRC_HASH" ]; then
+CACHE_TOOL="$ROOT/tools/pan_build_cache.py"
+PYTHON_BIN="${PYTHON:-python3}"
+for bin in "$GO_BIN" "$HOST_GO" "$CC" "$CXX"; do
+  [ -x "$bin" ] || { echo "missing tool: $bin" >&2; exit 1; }
+done
+"$PYTHON_BIN" "$CACHE_TOOL" guard-go --root "$ROOT" || {
+  echo "go compatibility guard rejected this build (see docs/UPSTREAM.md)" >&2
+  exit 1
+}
+OHOS_GO_VERSION="$("$GO_BIN" version | awk '{print $3}')"
+HOST_GO_VERSION="$("$HOST_GO" version | awk '{print $3}')"
+CACHE_KEY="$("$PYTHON_BIN" "$CACHE_TOOL" key --root "$ROOT" \
+  --ohos-go-version "$OHOS_GO_VERSION" --host-go-version "$HOST_GO_VERSION")" || {
+  echo "failed to compute Go build cache key" >&2
+  exit 1
+}
+if "$PYTHON_BIN" "$CACHE_TOOL" check --root "$ROOT" --key "$CACHE_KEY" \
+    --target "$TARGET" --manifest "$MANIFEST" >/dev/null 2>&1; then
   echo "PAN_ENGINE_REUSE $TARGET"
   exit 0
 fi
 mkdir -p "$OUT_DIR" "$LOG_DIR" "$BASE/go-cache" "$BASE/gopath" "$BASE/gomodcache" \
   "$BASE/host-gocache" "$BASE/host-gopath" "$BASE/home" "$BASE/home-go127" \
   "$(dirname "$TARGET")"
-for bin in "$GO_BIN" "$HOST_GO" "$CC" "$CXX"; do
-  [ -x "$bin" ] || { echo "missing tool: $bin" >&2; exit 1; }
-done
 rsync -a --delete --exclude '.build/' "$ROOT/pan/" "$PAN_BUILD/"
 (
   cd "$PAN_BUILD"
@@ -74,7 +87,12 @@ PY
   tail -n 25 "$LOG_DIR/pan-formal-ohos-build.log" >&2
   exit 1
 }
-cp "$OUT_DIR/libpanengine.so" "$TARGET"
-printf '%s  libpanengine.so\n' "$SRC_HASH" > "$MANIFEST"
-printf 'pan_engine_version: %s\npan_engine_source_sha256: %s\n' "$("$GO_BIN" version)" "$SRC_HASH" > "$BASE/out/libpanengine.meta.txt"
-echo "PAN_ENGINE_BUILT $TARGET $(wc -c <"$TARGET" | tr -d ' ') bytes sha256=$SRC_HASH"
+cp "$OUT_DIR/libpanengine.so" "$TARGET.tmp.$$"
+mv -f "$TARGET.tmp.$$" "$TARGET"
+CACHE_KEY="$("$PYTHON_BIN" "$CACHE_TOOL" key --root "$ROOT" \
+  --ohos-go-version "$OHOS_GO_VERSION" --host-go-version "$HOST_GO_VERSION")"
+"$PYTHON_BIN" "$CACHE_TOOL" write-manifest --key "$CACHE_KEY" --target "$TARGET" \
+  --manifest "$MANIFEST" --ohos-go-version "$OHOS_GO_VERSION" \
+  --host-go-version "$HOST_GO_VERSION" >/dev/null
+printf 'pan_engine_version: %s\npan_engine_cache_key: %s\n' "$("$GO_BIN" version)" "$CACHE_KEY" > "$BASE/out/libpanengine.meta.txt"
+echo "PAN_ENGINE_BUILT $TARGET $(wc -c <"$TARGET" | tr -d ' ') bytes cache_key=$CACHE_KEY"

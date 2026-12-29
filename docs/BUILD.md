@@ -16,10 +16,14 @@ tools/build_hap.sh          # 直接构建；保留完整日志路径提示
 - `dist/link-downloader-harmonyos-dev-unsigned.hap` 是本地旧版包且被 git 忽略，不代表最新构建；交付前如需更新应主动重新生成并说明。
 
 ## Python 运行时打包
-- 源文件：`python/bridge.py`；运行时 zip：`entry/src/main/resources/rawfile/python312.zip`（约 7.0 MB，含 CPython 标准库、yt-dlp、上游 Python 包与 CA；与 `entry/libs/arm64-v8a` 原生库同为必保资产）。
-- `tools/build_hap.sh` 会比较 zip 内 `lib/python3.12/site-packages/bridge.py` 与仓库源文件；不同或生成文件缺失时自动调用 `tools/repack_python_zip.sh`。
-- 手动重打：`tools/repack_python_zip.sh`。脚本仅依赖现有 rawfile zip + 主机 `python3`，确定性重写并输出 `python_rev.txt`、`entry/src/main/ets/generated/PythonRev.ets`；不再使用 `/tmp/ohos_py_stage`，也不需手工改版本。
-- 首次启动/版本变化：仅重新解压 `filesDir/python` 并写 `.rev_<PY_REV>`；`filesDir` 根的设置、历史、任务、凭据、下载文件保持不变。当前 rev 为 `py-91032a6025ca`（以 `PythonRev.ets` 为准）。
+- 运行时 zip：`entry/src/main/resources/rawfile/python312.zip`（约 7.0 MB，含 CPython 3.12 标准库、yt-dlp、第三方包与 CA；与 `entry/libs/arm64-v8a` 原生库同为必保资产）。`tools/build_hap.sh` 每次通过 `tools/repack_python_zip.sh` 调用 `tools/python_pack.py`；输入哈希一致时跳过，无源码变化不改写 ZIP 二进制。
+- 管理范围：静态解析 `android/app/build.gradle.kts` 中 `syncPythonCore` 的显式共享文件、`app/` 下 `core/*.py` 通配规则、字体与声明资源、整个 Android Python Bridge 源目录、`python/bridge.py`、`app/_bundled.py`；依赖版本与 `upstream.lock.json`、Gradle 声明须一致，并做 Python 3.12 语法检查（不执行 Gradle/不重建 CPython）。
+- 实现：仅替换此前记录在 ZIP 内 `lib/python3.12/site-packages/.ohos_managed.json` 清单中的受管条目，保留运行时/第三方内容；固定时间戳与顺序、去重、临时文件原子替换并校验 SHA-256；自动维护 `python_rev.txt` 与 `PythonRev.ets`。清单缺失/格式异常/文件缺失/规则异常直接报错；首次启动仍只替换 `filesDir/python`，不触碰根部用户数据。
+- 手动：`tools/repack_python_zip.sh`（`--check` 仅校验，`--verify-hap <hap>` 校验包内 `resources/rawfile/python312.zip` 与 `python_rev.txt` 是否与目标一致，`--print-rev`）。
+
+## 上游同步、补丁与 Go 兼容
+- 版本锁定与同步：`python3 tools/upstream.py check | verify | sync --dry-run | sync --commit <SHA>`；仅自动同步普通共享 Python、Android Bridge、Go Provider/业务逻辑；补丁命中自动重生成 3 个受控补丁（`patches/`），其他变化/冲突/依赖变化/许可等阻断并整体回滚。详见 `docs/UPSTREAM.md`。
+- Go 构建：`tools/build_pan_engine.sh` 先调用 `tools/pan_build_cache.py guard-go`，未来超出已隔离验证范围的 Go 版本声明直接阻止；缓存键覆盖 `pan/` 源码、`go.mod/go.sum/vendor`、工具链与构建脚本/参数/补丁，命中仍校验目标与清单 SHA-256。清单在 `.build/ohos-pan-build/<key>.sha256`。
 
 ## 离线测试
 ```bash
@@ -27,6 +31,7 @@ python3 tools/test_bridge.py      # fake android_bridge 验证 JSON 协议/事�
 python3 tools/test_link_extract.py # 离线链接提取 20 例（通过）
 /Applications/DevEco-Studio.app/Contents/tools/node/bin/node tools/test_store.mjs  # 任务 store 自动测试 54 assertions（通过）
 python3 tools/check_parity.py     # 校验 PARITY.md 与提取计数
+python3 tools/test_upstream.py    # 离线同步/打包/补丁/Go 缓存 21 项（临时目录，不动真实工作区）
 python3 tools/check_parity.py --extract   # 同步 docs/parity_inventory.json
 tools/check_diff.sh               # git 改动面、diff --check、危险产物警告
 tools/smoke_test.sh               # 先离线校验（parity/zip/PY_REV），再视设备情况启动

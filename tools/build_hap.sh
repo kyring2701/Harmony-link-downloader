@@ -10,16 +10,11 @@ export PATH="$DEVECO/tools/node/bin:$JAVA_HOME/bin:$PATH"
 
 LOG_DIR="$ROOT/.build/logs"
 mkdir -p "$LOG_DIR"
-ZIP="$ROOT/entry/src/main/resources/rawfile/python312.zip"
-NEED_REPACK=0
-if [ ! -f "$ZIP" ] || [ ! -f "$ROOT/entry/src/main/ets/generated/PythonRev.ets" ]; then
-  NEED_REPACK=1
-elif ! cmp -s <(unzip -p "$ZIP" lib/python3.12/site-packages/bridge.py 2>/dev/null) "$ROOT/python/bridge.py"; then
-  NEED_REPACK=1
-fi
-if [ "$NEED_REPACK" = "1" ]; then
-  "$ROOT/tools/repack_python_zip.sh" >>"$LOG_DIR/python-repack.log" 2>&1
-fi
+"$ROOT/tools/repack_python_zip.sh" >>"$LOG_DIR/python-repack.log" 2>&1 || {
+  echo "FAILED: python pack (see .build/logs/python-repack.log)"
+  tail -3 "$LOG_DIR/python-repack.log"
+  exit 1
+}
 
 if ! "$DEVECO/tools/ohpm/bin/ohpm" install >"$LOG_DIR/ohpm.log" 2>&1; then
   echo "FAILED: ohpm install (see .build/logs/ohpm.log)"

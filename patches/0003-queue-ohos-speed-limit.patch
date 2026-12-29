@@ -1,0 +1,53 @@
+diff --git a/pan/internal/queue/manager.go b/pan/internal/queue/manager.go
+index 0ad06de..38b2a3c 100644
+--- a/pan/internal/queue/manager.go
++++ b/pan/internal/queue/manager.go
+@@ -60,6 +60,7 @@ type Manager struct {
+ 	limiter        *engine.RateLimiter // 走引擎的下载共用
+ 	ownLimiters    []SpeedLimiter      // 自己下载数据的平台（BT 种子）
+ 	ownRate        int64               // 现在分给它们的限速
++	budgetKB       int64               // 跨引擎协调后的引擎预算（KB/s）；-1 表示跟随设置
+ 
+ 	filesMu        sync.Mutex // 选名、改名、移除共用；不可拿着 mu 等它
+ 	settingsMu     sync.Mutex
+@@ -161,6 +162,7 @@ func New(opts Options) (*Manager, error) {
+ 	}
+ 	s.Normalize(opts.Defaults)
+ 	m.settings = s
++	m.budgetKB = -1
+ 
+ 	client, err := engine.NewHTTPClient(s.Proxy)
+ 	if err != nil {
+@@ -622,6 +624,19 @@ func (m *Manager) Settings() config.Settings {
+ 	return m.settings
+ }
+ 
++// SetSpeedBudgetKB 设置运行时引擎带宽预算（KB/s），不落盘；负值恢复跟随用户设置。
++// 供 ArkTS 全局协调器在 Python 引擎同时下载时把总限速拆分给两边。
++func (m *Manager) SetSpeedBudgetKB(kb int64) {
++	m.mu.Lock()
++	defer m.mu.Unlock()
++	if kb < 0 {
++		m.budgetKB = -1
++	} else {
++		m.budgetKB = kb
++	}
++	m.limitLocked()
++}
++
+ // UpdateSettings 修改设置并保存。代理设置在重启后生效。
+ func (m *Manager) UpdateSettings(s config.Settings) (config.Settings, error) {
+ 	m.settingsMu.Lock()
+@@ -640,7 +655,11 @@ func (m *Manager) UpdateSettings(s config.Settings) (config.Settings, error) {
+ 
+ // limitLocked 按设置里的限速和现在各自的速度，重新分给引擎和自己下载数据的平台。每次统计速度时调用。
+ func (m *Manager) limitLocked() {
+-	total := m.settings.SpeedLimitKB * 1024
++	limitKB := m.settings.SpeedLimitKB
++	if m.budgetKB >= 0 {
++		limitKB = m.budgetKB
++	}
++	total := limitKB * 1024
+ 	var ownTasks, engTasks int
+ 	var ownSpeed, engSpeed int64
+ 	for _, j := range m.jobs {

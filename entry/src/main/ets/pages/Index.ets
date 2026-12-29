@@ -45,6 +45,8 @@ import { PanService, panStatusLabel } from '../services/PanService';
 import { PanExportService } from '../services/PanExportService';
 import { LoginService } from '../services/LoginService';
 import { ExportService } from '../services/ExportService';
+import { SiteLoginService, SITE_LOGIN_SPECS, SiteLoginSpec, SiteAccount, SiteAccountsReply, SiteCheck } from '../services/SiteLoginService';
+import { ContentService, CommentOptions, CommentFetchResult, CommentFileItem, CommentProgress, DanmakuReply } from '../services/ContentService';
 import { pickDefaultFormat, validateFormatSelection, formatOptionLabel } from '../services/VideoFormatPolicy';
 import {
   PanAccount, PanDetectResult, PanEntry, PanOpenResult, PanQRPoll, PanQRView, PanRemovalReport,
@@ -78,6 +80,57 @@ interface PanPersistedInfo {
 interface PanWebFailResult {
   ok: boolean;
   error: string;
+}
+
+interface CoreInfoReply {
+  version?: string;
+  bundled?: string;
+  downloaded?: string;
+  active?: string;
+  error?: string;
+}
+
+interface CoreLatestReply {
+  ok?: boolean;
+  latest?: string;
+  newer?: boolean;
+  uptodate?: boolean;
+  error?: string;
+}
+
+interface AppCheckReply {
+  ok?: boolean;
+  version?: string;
+  page?: string;
+  notes?: string;
+  error?: string;
+}
+
+interface HelpReply {
+  qq?: string;
+  qq_text?: string;
+}
+
+interface CommentProgressReply {
+  progress?: CommentProgress;
+  cancel_requested?: boolean;
+}
+
+interface BiliFavReply {
+  error?: string;
+  playlist?: PlaylistInfo;
+}
+
+interface PanSettingsDraft {
+  downloadDir: string;
+  maxConcurrent: number;
+  connsPerTask: number;
+  speedLimitKB: number;
+  maxAutoRetries: number;
+  proxy: string;
+  clipboardWatch: boolean;
+  closeAction: string;
+  theme: string;
 }
 
 interface XunleiSimpleResult {
@@ -205,6 +258,42 @@ struct Index {
   @State panWebUrl: string = '';
   @State panWebKind: string = '';
   @State panWebMsg: string = '';
+  @State siteAccounts: SiteAccount[] = [];
+  @State siteChecks: SiteCheck[] = [];
+  @State siteCheckSites: string[] = [];
+  @State siteMsg: string = '';
+  @State siteBusy: boolean = false;
+  @State proxyUrl: string = '';
+  @State proxyMsg: string = '';
+  @State biliFavMsg: string = '';
+  @State biliFavBusy: boolean = false;
+  @State commentsOpen: boolean = false;
+  @State commentsUrl: string = '';
+  @State commentsTitle: string = '';
+  @State commentsSort: string = 'hot';
+  @State commentsMax: number = 200;
+  @State commentsSubMode: string = 'limit';
+  @State commentsFormat: string = 'html';
+  @State commentsImages: boolean = true;
+  @State commentsAvatars: boolean = true;
+  @State commentsBusy: boolean = false;
+  @State commentsMsg: string = '';
+  @State commentsProgress: string = '';
+  @State commentsFiles: CommentFileItem[] = [];
+  @State commentsNeedLogin: boolean = false;
+  @State danmakuBusy: boolean = false;
+  @State renameKey: string = '';
+  @State renameText: string = '';
+  @State moveKey: string = '';
+  @State coreVersion: string = '';
+  @State coreLatestMsg: string = '';
+  @State appLatestMsg: string = '';
+  @State updateMsg: string = '';
+  @State helpRemoteMsg: string = '';
+  @State diagMsg: string = '';
+  private pendingSiteTest: string = '';
+  private pendingDanmakuTitle: string = '';
+  private commentsTimer: number = -1;
   @State panExportRev: number = 0;
   @State panTokenOpen: boolean = false;
   @State panTokenProviderName: string = '';
@@ -259,6 +348,7 @@ struct Index {
   private loginPollTimer: number = -1;
   private loginPollBusy: boolean = false;
   private loginPollAttempts: number = 0;
+  private updateTimer: number = -1;
 
   aboutToAppear(): void {
     this.bridge = this.service.bridge;
@@ -286,6 +376,11 @@ struct Index {
     this.clearPanQr();
     this.stopLoginPoll();
     this.stopXunleiTimers();
+    this.stopCommentsTimer();
+    if (this.updateTimer >= 0) {
+      clearInterval(this.updateTimer);
+      this.updateTimer = -1;
+    }
   }
 
   private async boot(): Promise<void> {
@@ -343,6 +438,9 @@ struct Index {
       this.status = '就绪，粘贴链接开始解析';
       this.loadHistory();
       await this.restoreSaveDirectory();
+      await this.applyProxy(false);
+      this.refreshCoreInfo();
+      this.loadHelpRemote();
       this.refreshBiliStatus();
       // 网盘 / BT 服务随应用自动就绪，用户无需手动启用
       const tPan = Date.now();
@@ -454,6 +552,9 @@ struct Index {
     login.onError = (message: string) => {
       this.status = message;
     };
+    login.onGeneric = (topic: string, result: Object | null, error: string) => {
+      this.handleGeneric(topic, result, error);
+    };
   }
 
   private onForegroundChanged(): void {
@@ -478,7 +579,53 @@ struct Index {
     if (this.page !== 'settings') {
       this.loginService.cancelQr();
       this.clearPanQr();
+    } else if (this.ready) {
+      this.refreshSiteAccounts();
+      this.refreshCoreInfo();
     }
+  }
+
+  private webOverlayTitle(): string {
+    if (this.panWebKind.indexOf('site:') === 0) {
+      return this.siteName(this.panWebKind.substring(5)) + ' 登录';
+    }
+    if (this.panWebKind === 'uc') {
+      return 'UC 网盘登录';
+    }
+    if (this.panWebKind === 'xunlei') {
+      return '迅雷登录';
+    }
+    if (this.panWebKind === 'pikpak') {
+      return 'PikPak 授权登录';
+    }
+    return '网页授权';
+  }
+
+  private siteSummary(site: string): string {
+    const acc = this.siteAccount(site);
+    const chk = this.siteCheck(site);
+    let out = '';
+    if (acc !== null) {
+      out = '已保存登录' + (acc.name && acc.name.length > 0 ? '：' + acc.name : '') +
+        (acc.count !== undefined ? '（' + acc.count.toString() + ' 项）' : '');
+    } else {
+      out = '未保存登录信息';
+    }
+    if (chk !== null) {
+      const state = chk.state ?? '';
+      out = out + ' · ' + (state === 'valid' ? '有效' : (chk.offline ? '离线未确认' : (state === 'invalid' ? '已失效' : state)));
+      if (chk.text && chk.text.length > 0) {
+        out = out + '：' + chk.text;
+      }
+    }
+    return out;
+  }
+
+  private looksWeixin(info: VideoInfo): boolean {
+    const all = ((info.url ?? '') + ' ' + (info.platform ?? '') + ' ' + (info.title ?? '') + ' ' +
+      (info.extractor ?? '')).toLowerCase();
+    return all.indexOf('weixin') >= 0 || all.indexOf('channels') >= 0 ||
+      all.indexOf('视频号') >= 0 || all.indexOf('元宝') >= 0;
   }
 
   private async restoreSaveDirectory(): Promise<void> {
@@ -2428,6 +2575,9 @@ struct Index {
       return host === 'xunlei.com' || host.endsWith('.xunlei.com') ||
         host === 'xunlei.cn' || host.endsWith('.xunlei.cn');
     }
+    if (kind.indexOf('site:') === 0) {
+      return SiteLoginService.hostAllowed(url, kind.substring(5));
+    }
     return true;
   }
 
@@ -2785,6 +2935,537 @@ struct Index {
     }
   }
 
+
+  private handleGeneric(topic: string, result: Object | null, error: string): void {
+    if (error.length > 0) {
+      if (topic === 'site-status' || topic === 'site-save' || topic === 'site-clear' || topic === 'site-check-all') {
+        this.siteBusy = false;
+        this.siteMsg = '登录状态请求失败：' + error;
+      } else if (topic === 'comments-fetch') {
+        this.commentsBusy = false;
+        this.stopCommentsTimer();
+        this.commentsMsg = '评论获取失败：' + error;
+      } else if (topic === 'bili-favorites') {
+        this.biliFavBusy = false;
+        this.biliFavMsg = '收藏夹加载失败：' + error;
+      } else if (topic === 'danmaku') {
+        this.danmakuBusy = false;
+        this.status = '弹幕获取失败：' + error;
+      } else if (topic === 'core-latest' || topic === 'app-check') {
+        this.updateMsg = '检查更新失败：' + error;
+      }
+      return;
+    }
+    if (topic === 'site-status' || topic === 'site-clear' || topic === 'site-save') {
+      const r = result as SiteAccountsReply;
+      if (r !== null && r.error && r.error.length > 0) {
+        this.siteBusy = false;
+        this.siteMsg = r.error;
+        if (topic === 'site-save') {
+          this.panWebMsg = r.error;
+        }
+        return;
+      }
+      this.siteAccounts = (r !== null && r.sites) ? r.sites : [];
+      if (topic === 'site-save') {
+        const site = this.panWebKind.indexOf('site:') === 0 ? this.panWebKind.substring(5) : this.pendingSiteTest;
+        this.pendingSiteTest = site;
+        this.siteMsg = '登录信息已保存，正在校验有效性…';
+        this.panWebMsg = '';
+        this.panWebOpen = false;
+        this.panWebUrl = '';
+        this.panWebKind = '';
+        this.testSiteLogin(site);
+      } else if (topic === 'site-clear') {
+        this.siteMsg = '已退出所选站点登录';
+        this.siteChecks = [];
+        this.siteCheckSites = [];
+      }
+      this.siteBusy = false;
+      this.refreshSiteChecks();
+      return;
+    }
+    if (topic === 'site-check-all') {
+      const map = result as Record<string, SiteCheck>;
+      const checks: SiteCheck[] = [];
+      const sites: string[] = [];
+      const keys = Object.keys(map);
+      for (let i = 0; i < keys.length; i++) {
+        checks.push(map[keys[i]]);
+        sites.push(keys[i]);
+      }
+      this.siteChecks = checks;
+      this.siteCheckSites = sites;
+      this.siteBusy = false;
+      return;
+    }
+    if (topic === 'site-test') {
+      const c = result as SiteCheck;
+      const site = this.pendingSiteTest;
+      let text = c.text ?? '';
+      if (c.state === 'valid') {
+        text = '登录有效' + (text.length > 0 ? '：' + text : '');
+      } else if (c.state && c.state.length > 0) {
+        text = (c.offline ? '网络离线，暂未确认：' : '登录状态：') + text;
+      }
+      this.siteMsg = text;
+      this.siteBusy = false;
+      if (site.length > 0) {
+        const list = this.siteChecks.slice();
+        const sites = this.siteCheckSites.slice();
+        let found = false;
+        for (let i = 0; i < sites.length; i++) {
+          if (sites[i] === site) {
+            list[i] = c;
+            found = true;
+          }
+        }
+        if (!found) {
+          sites.push(site);
+          list.push(c);
+        }
+        this.siteChecks = list;
+        this.siteCheckSites = sites;
+      }
+      return;
+    }
+    if (topic === 'bili-favorites') {
+      this.biliFavBusy = false;
+      const r = result as BiliFavReply;
+      if (r !== null && r.error && r.error.length > 0) {
+        this.biliFavMsg = r.error;
+        return;
+      }
+      if (r !== null && r.playlist) {
+        this.biliFavMsg = '已加载收藏夹';
+        if (!this.openPlaylist(r.playlist)) {
+          this.biliFavMsg = '收藏夹为空或暂时无法打开';
+        }
+      } else {
+        this.biliFavMsg = '没有可用的收藏夹内容';
+      }
+      return;
+    }
+    if (topic === 'comments-progress') {
+      const prog = (result as CommentProgressReply).progress ?? null;
+      this.commentsProgress = ContentService.progressText(prog);
+      return;
+    }
+    if (topic === 'comments-fetch') {
+      this.commentsBusy = false;
+      this.stopCommentsTimer();
+      const r = result as CommentFetchResult;
+      if (r === null || r.error && r.error.length > 0) {
+        this.commentsMsg = (r !== null && r.error) ? r.error : '评论获取失败';
+        this.commentsNeedLogin = (r !== null && r.need_login === true);
+        return;
+      }
+      this.commentsNeedLogin = r.need_login === true;
+      this.commentsFiles = ContentService.resultFiles(r);
+      const stopped = r.stopped ?? '';
+      this.commentsMsg = '已获取主评论 ' + (r.n_main ?? 0) + ' 条、回复 ' + (r.n_sub ?? 0) +
+        ' 条、图片 ' + (r.n_pics ?? 0) + ' 张' + (stopped.length > 0 ? '（' + stopped + '）' : '');
+      if (this.commentsFiles.length === 0) {
+        this.commentsMsg = this.commentsMsg + '，但没有生成可保存的文件';
+      }
+      return;
+    }
+    if (topic === 'danmaku') {
+      this.danmakuBusy = false;
+      const r = result as DanmakuReply;
+      if (r === null || (r.error ?? '').length > 0) {
+        this.status = '弹幕获取失败：' + ((r !== null && r.error) ? r.error : '空响应');
+        return;
+      }
+      if ((r.xml ?? '').length === 0) {
+        this.status = '弹幕获取失败：未返回弹幕文件';
+        return;
+      }
+      this.status = '弹幕已获取（' + (r.count ?? 0) + ' 条），请选择保存位置…';
+      this.saveAs(r.xml ?? '', this.pendingDanmakuTitle + ' 弹幕');
+      return;
+    }
+    if (topic === 'core-latest') {
+      const r = result as CoreLatestReply;
+      if (r === null || r.error && r.error.length > 0) {
+        this.coreLatestMsg = '内核检查失败：' + ((r !== null && r.error) ? r.error : '空响应');
+      } else {
+        this.coreLatestMsg = (r.uptodate === true ? '已是最新内核（' : '最新内核：') +
+          (r.latest ?? '') + (r.uptodate === true ? '）' : '，' + (r.newer === true ? '有新版本可用' : '当前无需更新'));
+      }
+      return;
+    }
+    if (topic === 'app-check') {
+      const r = result as AppCheckReply;
+      if (r === null || r.error && r.error.length > 0) {
+        this.appLatestMsg = '应用更新检查失败：' + ((r !== null && r.error) ? r.error : '空响应');
+      } else {
+        this.appLatestMsg = '最新应用版本：' + (r.version ?? '未知') +
+          ((r.page ?? '').length > 0 ? ' · 发布页：' + (r.page ?? '') : '') +
+          ((r.notes ?? '').length > 0 ? '\n' + (r.notes ?? '') : '');
+      }
+      return;
+    }
+  }
+
+  private refreshSiteAccounts(): void {
+    this.siteBusy = true;
+    this.siteMsg = '正在读取已保存的站点登录…';
+    this.loginService.callRpcTopic('site-status', 'cookies_status', '{}');
+  }
+
+  private refreshSiteChecks(): void {
+    if (this.siteAccounts.length === 0) {
+      this.siteChecks = [];
+      this.siteCheckSites = [];
+      return;
+    }
+    this.loginService.callRpcTopic('site-check-all', 'logins_check', '{"force":false}');
+  }
+
+  private siteName(site: string): string {
+    const spec = SiteLoginService.spec(site);
+    return spec !== null ? spec.label : site;
+  }
+
+  private siteAccount(site: string): SiteAccount | null {
+    for (let i = 0; i < this.siteAccounts.length; i++) {
+      if (this.siteAccounts[i].site === site) {
+        return this.siteAccounts[i];
+      }
+    }
+    return null;
+  }
+
+  private siteCheck(site: string): SiteCheck | null {
+    for (let i = 0; i < this.siteCheckSites.length; i++) {
+      if (this.siteCheckSites[i] === site) {
+        return this.siteChecks[i];
+      }
+    }
+    return null;
+  }
+
+  private openSiteLogin(site: string): void {
+    const spec = SiteLoginService.spec(site);
+    if (spec === null) {
+      return;
+    }
+    this.pendingSiteTest = site;
+    this.openWebLogin(site, spec.label, spec.startUrl, 'site:' + site);
+    this.panWebMsg = '请在网页内手动完成 ' + spec.label + ' 官方登录，完成后点击「保存登录」。应用不会读取密码或验证码。';
+  }
+
+  private saveSiteCookiesFromWeb(): void {
+    if (this.panWebKind.indexOf('site:') !== 0) {
+      return;
+    }
+    const spec = SiteLoginService.spec(this.panWebKind.substring(5));
+    if (spec === null) {
+      return;
+    }
+    const headers: string[] = [];
+    for (let i = 0; i < spec.cookieUrls.length; i++) {
+      try {
+        const raw = webview.WebCookieManager.fetchCookieSync(spec.cookieUrls[i], false);
+        if (raw.length > 0) {
+          headers.push(raw);
+        }
+      } catch (e) {
+      }
+    }
+    if (headers.length === 0) {
+      this.panWebMsg = '尚未获取到登录 Cookie，请确认已在网页内完成登录后重试';
+      return;
+    }
+    const cookiesJson = SiteLoginService.buildCookiesJson(spec, headers);
+    this.panWebMsg = '正在保存并校验登录…';
+    this.siteBusy = true;
+    this.loginService.callRpcTopic('site-save', 'site_cookies_save', JSON.stringify({
+      site: spec.site,
+      cookies_json: cookiesJson
+    }));
+  }
+
+  private testSiteLogin(site: string): void {
+    if (site.length === 0) {
+      return;
+    }
+    this.pendingSiteTest = site;
+    this.siteBusy = true;
+    this.siteMsg = '正在检查登录有效性…';
+    this.loginService.callRpcTopic('site-test', 'login_test', JSON.stringify({ site: site }));
+  }
+
+  private confirmLogoutSite(site: string): void {
+    AlertDialog.show({
+      title: '退出登录',
+      message: '确定清除 ' + this.siteName(site) + ' 的本地登录信息？之后需要重新授权才能访问该站点的账号内容。',
+      primaryButton: { value: '取消', action: () => {} },
+      secondaryButton: {
+        value: '退出登录',
+        action: () => {
+          this.siteBusy = true;
+          this.siteMsg = '正在退出登录…';
+          this.loginService.callRpcTopic('site-clear', 'cookies_clear', JSON.stringify({ site: site }));
+        }
+      }
+    });
+  }
+
+  private loadBiliFavorites(): void {
+    if (this.biliFavBusy) {
+      return;
+    }
+    this.biliFavBusy = true;
+    this.biliFavMsg = '正在加载 B站收藏夹…';
+    this.loginService.callRpcTopic('bili-favorites', 'bili_favorites', '{}');
+  }
+
+  private openComments(info: VideoInfo): void {
+    this.commentsUrl = info.url ?? '';
+    this.commentsTitle = info.title ?? '评论';
+    this.commentsOpen = true;
+    this.commentsFiles = [];
+    this.commentsMsg = '';
+    this.commentsProgress = '';
+    this.commentsNeedLogin = false;
+    this.commentsBusy = false;
+    this.stopCommentsTimer();
+  }
+
+  private stopCommentsTimer(): void {
+    if (this.commentsTimer >= 0) {
+      clearInterval(this.commentsTimer);
+      this.commentsTimer = -1;
+    }
+  }
+
+  private closeComments(): void {
+    if (this.commentsBusy) {
+      this.cancelComments();
+    }
+    this.stopCommentsTimer();
+    this.commentsOpen = false;
+  }
+
+  private startCommentsFetch(): void {
+    if (this.commentsBusy) {
+      return;
+    }
+    if (this.commentsUrl.length === 0) {
+      this.commentsMsg = '缺少视频链接，请重新解析后再试';
+      return;
+    }
+    const opts: CommentOptions = ContentService.defaultOptions();
+    opts.sort = this.commentsSort;
+    opts.max_main = Math.max(1, Math.floor(this.commentsMax));
+    opts.sub_mode = this.commentsSubMode;
+    opts.formats = [this.commentsFormat];
+    opts.images = this.commentsImages;
+    opts.avatars = this.commentsAvatars;
+    const outRoot = this.filesDirPath + '/comments';
+    this.commentsBusy = true;
+    this.commentsMsg = '正在获取评论…';
+    this.commentsProgress = '';
+    this.commentsFiles = [];
+    this.commentsNeedLogin = false;
+    this.loginService.callRpcTopic('comments-fetch', 'comments_fetch', JSON.stringify({
+      url: this.commentsUrl,
+      opts_json: ContentService.buildOptionsJson(opts),
+      out_root: outRoot,
+      yt_key: ''
+    }));
+    this.stopCommentsTimer();
+    this.commentsTimer = setInterval(() => {
+      if (this.commentsBusy) {
+        this.loginService.callRpcTopic('comments-progress', 'comments_status', '{}');
+      }
+    }, 700);
+  }
+
+  private cancelComments(): void {
+    if (!this.commentsBusy) {
+      return;
+    }
+    this.commentsMsg = '正在停止评论获取，已抓取的内容会保留…';
+    this.loginService.callRpcTopic('comments-cancel', 'comments_cancel', '{}');
+  }
+
+  private async saveCommentFile(file: CommentFileItem): Promise<void> {
+    await this.saveAs(file.path, this.commentsTitle + ' 评论-' + file.format);
+    this.commentsMsg = this.exportMsg;
+  }
+
+  private fetchDanmaku(info: VideoInfo, cardIndex: number): void {
+    if (this.danmakuBusy) {
+      return;
+    }
+    if ((info.key ?? '').length === 0) {
+      this.status = '缺少解析结果，请重新解析后再获取弹幕';
+      return;
+    }
+    const dir = this.filesDirPath + '/danmaku';
+    try {
+      if (!fs.accessSync(dir)) {
+        fs.mkdirSync(dir, true);
+      }
+    } catch (e) {
+    }
+    this.danmakuBusy = true;
+    this.pendingDanmakuTitle = info.title ?? '视频';
+    this.status = '正在获取弹幕…';
+    this.loginService.callRpcTopic('danmaku', 'danmaku_prepare', JSON.stringify({
+      key: info.key ?? '',
+      index: this.selIndices[cardIndex] ?? 0,
+      out_dir: dir
+    }));
+  }
+
+  private refreshCoreInfo(): void {
+    try {
+      const raw = this.callBridge('core_info', '{}');
+      const info = JSON.parse(raw) as CoreInfoReply;
+      const active = info.active ?? info.version ?? '';
+      const bundled = info.bundled ?? '';
+      const downloaded = info.downloaded ?? '';
+      this.coreVersion = '当前内核：' + (active.length > 0 ? active : '未知') +
+        (bundled.length > 0 ? ' · 随包：' + bundled : '') +
+        (downloaded.length > 0 ? ' · 已下载：' + downloaded : '');
+      if ((info.error ?? '').length > 0) {
+        this.coreVersion = this.coreVersion + '（' + (info.error ?? '') + '）';
+      }
+    } catch (e) {
+      const err = e as BusinessError;
+      this.coreVersion = '读取内核信息失败：' + (err.message ?? String(e));
+    }
+  }
+
+  private checkCoreLatest(): void {
+    this.coreLatestMsg = '正在检查解析内核更新…';
+    this.loginService.callRpcTopic('core-latest', 'core_latest', '{}');
+  }
+
+  private confirmResetCore(): void {
+    AlertDialog.show({
+      title: '重置解析内核',
+      message: '确定清除已下载的内核版本并恢复随包内核？不会删除账号、历史、任务和下载文件。',
+      primaryButton: { value: '取消', action: () => {} },
+      secondaryButton: {
+        value: '重置',
+        action: () => {
+          try {
+            const raw = this.callBridge('core_reset', '{}');
+            this.updateMsg = '内核已重置：' + raw;
+            this.refreshCoreInfo();
+          } catch (e) {
+            const err = e as BusinessError;
+            this.updateMsg = '内核重置失败：' + (err.message ?? String(e));
+          }
+        }
+      }
+    });
+  }
+
+  private checkAppUpdate(): void {
+    this.appLatestMsg = '正在检查应用更新…';
+    this.loginService.callRpcTopic('app-check', 'app_check', JSON.stringify({ current: '0.5.0-alpha.1' }));
+  }
+
+  private loadHelpRemote(): void {
+    try {
+      const raw = this.callBridge('help_json', '{}');
+      const help = JSON.parse(raw) as HelpReply;
+      this.helpRemoteMsg = help.qq_text ?? '';
+    } catch (e) {
+      this.helpRemoteMsg = '帮助说明读取失败';
+    }
+  }
+
+  private async exportDiagnostics(): Promise<void> {
+    try {
+      let log = this.readText('bridge.log');
+      if (log.length === 0) {
+        log = '暂无本地错误日志';
+      }
+      log = log.replace(/(cookie|token|password|secret|authorization)[^\\n]*/gi, '$1=[已脱敏]');
+      const name = 'diagnostics-' + Date.now().toString() + '.log';
+      this.writeText(name, log);
+      this.diagMsg = '正在导出脱敏日志…';
+      await this.saveAs(getContext(this).filesDir + '/' + name, 'Harmony-link-downloader 诊断日志');
+      this.diagMsg = this.exportMsg;
+    } catch (e) {
+      const err = e as BusinessError;
+      this.diagMsg = '导出日志失败：' + (err.message ?? String(e));
+    }
+  }
+
+  private async applyProxy(showResult: boolean): Promise<void> {
+    const value = this.proxyUrl.trim();
+    try {
+      const ack = this.bridge.setProxy(value);
+      if (!ack.ok) {
+        this.proxyMsg = ack.error ?? '代理设置失败';
+        return;
+      }
+      this.persistSettings();
+      if (this.panReady) {
+        const cur = this.pan.settings;
+        const next: PanSettings = {
+          downloadDir: cur.downloadDir, maxConcurrent: cur.maxConcurrent, connsPerTask: cur.connsPerTask,
+          speedLimitKB: cur.speedLimitKB, maxAutoRetries: cur.maxAutoRetries, proxy: value,
+          clipboardWatch: cur.clipboardWatch, closeAction: cur.closeAction, theme: cur.theme
+        };
+        try {
+          await this.pan.saveSettings(next);
+        } catch (e) {
+        }
+      }
+      this.proxyMsg = showResult ? (value.length > 0 ? '代理已生效（Python 解析/下载与网盘引擎）' : '已恢复直连（不使用代理）') : '';
+    } catch (e) {
+      const err = e as BusinessError;
+      this.proxyMsg = '代理设置失败：' + (err.message ?? String(e));
+    }
+  }
+
+  private renameRecord(isParse: boolean, id: number): void {
+    const title = this.renameText.trim();
+    if (title.length === 0) {
+      this.status = '标题不能为空';
+      return;
+    }
+    try {
+      if (isParse) {
+        this.callBridge('parse_rename', JSON.stringify({ row_id: id, title: title }));
+      } else {
+        this.callBridge('history_rename', JSON.stringify({ row_id: id, title: title }));
+      }
+      this.renameKey = '';
+      this.renameText = '';
+      this.loadHistory();
+      this.status = '已重命名记录';
+    } catch (e) {
+      const err = e as BusinessError;
+      this.status = '重命名失败：' + (err.message ?? String(e));
+    }
+  }
+
+  private moveRecord(isParse: boolean, id: number, sectionId: number): void {
+    try {
+      if (isParse) {
+        this.callBridge('parse_move', JSON.stringify({ row_id: id, section_id: sectionId }));
+      } else {
+        this.callBridge('history_move', JSON.stringify({ row_id: id, section_id: sectionId }));
+      }
+      this.moveKey = '';
+      this.loadHistory();
+      this.status = sectionId < 0 ? '已移出分组' : '已移动到分组';
+    } catch (e) {
+      const err = e as BusinessError;
+      this.status = '移动失败：' + (err.message ?? String(e));
+    }
+  }
+
   private recordTime(ts: number): string {
     if (!ts) {
       return '';
@@ -2892,6 +3573,9 @@ struct Index {
         this.speedLimitKB = Math.floor(s.speedLimitKB);
         this.speedLimitLoaded = true;
       }
+      if (s.proxy !== undefined) {
+        this.proxyUrl = s.proxy;
+      }
     } catch (e) {
     }
   }
@@ -2907,7 +3591,8 @@ struct Index {
       defaultRes: this.defaultRes,
       audioOnly: this.audioOnly,
       audioQuality: this.audioQuality,
-      speedLimitKB: this.speedLimitKB
+      speedLimitKB: this.speedLimitKB,
+      proxy: this.proxyUrl
     };
     this.writeText('settings.json', JSON.stringify(s));
   }
@@ -3540,6 +4225,40 @@ struct Index {
           .fontColor($r('app.color.ds_primary_text'))
           .width('100%')
       }
+      Row({ space: 6 }) {
+        if (ContentService.commentsSupported(info.url ?? '')) {
+          Button((info.comment_count ?? 0) > 0 ? '评论 ' + (info.comment_count ?? 0).toString() : '评论')
+            .height(30)
+            .fontSize(11)
+            .backgroundColor($r('app.color.ds_chip_bg'))
+            .fontColor($r('app.color.ds_text_secondary'))
+            .onClick(() => {
+              this.openComments(info);
+            })
+        }
+        if (info.danmaku === true) {
+          Button(this.danmakuBusy ? '弹幕获取中…' : '保存弹幕')
+            .height(30)
+            .fontSize(11)
+            .backgroundColor($r('app.color.ds_chip_bg'))
+            .fontColor($r('app.color.ds_text_secondary'))
+            .enabled(!this.danmakuBusy)
+            .onClick(() => {
+              this.fetchDanmaku(info, cardIndex);
+            })
+        }
+        if (this.looksWeixin(info)) {
+          Button(this.siteAccount('tencent.com') !== null ? '元宝已登录' : '元宝登录')
+            .height(30)
+            .fontSize(11)
+            .backgroundColor($r('app.color.ds_selected_bg'))
+            .fontColor($r('app.color.ds_primary_text'))
+            .onClick(() => {
+              this.openSiteLogin('tencent.com');
+            })
+        }
+      }
+      .width('100%')
       if (info.collection || (info.thumbnail ?? '').length > 0) {
         Row({ space: 8 }) {
           if ((info.thumbnail ?? '').length > 0) {
@@ -4011,6 +4730,83 @@ struct Index {
             .fontSize(11)
             .fontColor($r('app.color.ds_text_body'))
             .width('100%')
+          Row({ space: 10 }) {
+            Text('重命名')
+              .fontSize(11)
+              .fontColor($r('app.color.ds_primary_text'))
+              .onClick(() => {
+                this.renameKey = 'p' + rec.id;
+                this.renameText = rec.title ?? '';
+                this.moveKey = '';
+              })
+            Text('移动到分组')
+              .fontSize(11)
+              .fontColor($r('app.color.ds_primary_text'))
+              .onClick(() => {
+                this.moveKey = 'p' + rec.id;
+                this.renameKey = '';
+              })
+          }
+          .width('100%')
+          if (this.renameKey === 'p' + rec.id) {
+            Row({ space: 6 }) {
+              TextInput({ text: this.renameText, placeholder: '新标题' })
+                .height(34)
+                .fontSize(12)
+                .backgroundColor($r('app.color.ds_input_bg'))
+                .fontColor($r('app.color.ds_text_primary'))
+                .layoutWeight(1)
+                .onChange((value: string) => {
+                  this.renameText = value;
+                })
+              Button('保存')
+                .height(32)
+                .fontSize(11)
+                .onClick(() => {
+                  this.renameRecord(true, rec.id ?? 0);
+                })
+              Button('取消')
+                .height(32)
+                .fontSize(11)
+                .backgroundColor($r('app.color.ds_chip_bg'))
+                .fontColor($r('app.color.ds_text_secondary'))
+                .onClick(() => {
+                  this.renameKey = '';
+                })
+            }
+            .width('100%')
+          }
+          if (this.moveKey === 'p' + rec.id) {
+            Flex({ wrap: FlexWrap.Wrap }) {
+              if (this.sections.length === 0) {
+                Text('还没有分组，请先在历史页新建分组')
+                  .fontSize(11)
+                  .fontColor($r('app.color.ds_text_muted'))
+              }
+              ForEach(this.sections, (sec: SectionRec) => {
+                Text(sec.name ?? ('分组 ' + (sec.id ?? 0).toString()))
+                  .fontSize(11)
+                  .fontColor($r('app.color.ds_primary_text'))
+                  .backgroundColor($r('app.color.ds_selected_bg'))
+                  .borderRadius(6)
+                  .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                  .margin({ right: 6, bottom: 4 })
+                  .onClick(() => {
+                    this.moveRecord(true, rec.id ?? 0, sec.id ?? -1);
+                  })
+              }, (sec: SectionRec) => 'ps-' + (sec.id ?? 0))
+              Text('移出分组')
+                .fontSize(11)
+                .fontColor($r('app.color.ds_text_secondary'))
+                .backgroundColor($r('app.color.ds_chip_bg'))
+                .borderRadius(6)
+                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                .onClick(() => {
+                  this.moveRecord(true, rec.id ?? 0, -1);
+                })
+            }
+            .width('100%')
+          }
         }
         .width('100%')
         .padding(12)
@@ -4053,6 +4849,83 @@ struct Index {
             .fontSize(11)
             .fontColor($r('app.color.ds_text_body'))
             .width('100%')
+          Row({ space: 10 }) {
+            Text('重命名')
+              .fontSize(11)
+              .fontColor($r('app.color.ds_primary_text'))
+              .onClick(() => {
+                this.renameKey = 'h' + rec.id;
+                this.renameText = rec.title ?? '';
+                this.moveKey = '';
+              })
+            Text('移动到分组')
+              .fontSize(11)
+              .fontColor($r('app.color.ds_primary_text'))
+              .onClick(() => {
+                this.moveKey = 'h' + rec.id;
+                this.renameKey = '';
+              })
+          }
+          .width('100%')
+          if (this.renameKey === 'h' + rec.id) {
+            Row({ space: 6 }) {
+              TextInput({ text: this.renameText, placeholder: '新标题' })
+                .height(34)
+                .fontSize(12)
+                .backgroundColor($r('app.color.ds_input_bg'))
+                .fontColor($r('app.color.ds_text_primary'))
+                .layoutWeight(1)
+                .onChange((value: string) => {
+                  this.renameText = value;
+                })
+              Button('保存')
+                .height(32)
+                .fontSize(11)
+                .onClick(() => {
+                  this.renameRecord(false, rec.id ?? 0);
+                })
+              Button('取消')
+                .height(32)
+                .fontSize(11)
+                .backgroundColor($r('app.color.ds_chip_bg'))
+                .fontColor($r('app.color.ds_text_secondary'))
+                .onClick(() => {
+                  this.renameKey = '';
+                })
+            }
+            .width('100%')
+          }
+          if (this.moveKey === 'h' + rec.id) {
+            Flex({ wrap: FlexWrap.Wrap }) {
+              if (this.sections.length === 0) {
+                Text('还没有分组，请先在历史页新建分组')
+                  .fontSize(11)
+                  .fontColor($r('app.color.ds_text_muted'))
+              }
+              ForEach(this.sections, (sec: SectionRec) => {
+                Text(sec.name ?? ('分组 ' + (sec.id ?? 0).toString()))
+                  .fontSize(11)
+                  .fontColor($r('app.color.ds_primary_text'))
+                  .backgroundColor($r('app.color.ds_selected_bg'))
+                  .borderRadius(6)
+                  .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                  .margin({ right: 6, bottom: 4 })
+                  .onClick(() => {
+                    this.moveRecord(false, rec.id ?? 0, sec.id ?? -1);
+                  })
+              }, (sec: SectionRec) => 'hs-' + (sec.id ?? 0))
+              Text('移出分组')
+                .fontSize(11)
+                .fontColor($r('app.color.ds_text_secondary'))
+                .backgroundColor($r('app.color.ds_chip_bg'))
+                .borderRadius(6)
+                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                .onClick(() => {
+                  this.moveRecord(false, rec.id ?? 0, -1);
+                })
+            }
+            .width('100%')
+          }
         }
         .width('100%')
         .padding(12)
@@ -5477,7 +6350,232 @@ struct Index {
       .borderRadius(12)
       .backgroundColor($r('app.color.ds_card_bg'))
 
-      Text('原版的封面保存、弹幕版、字号、其他站点登录信息、组件更新与 Telegram 等设置仍在继续移植。')
+      Column({ space: 8 }) {
+        Text('B站收藏夹')
+          .fontSize(14)
+          .fontColor($r('app.color.ds_text_primary'))
+          .width('100%')
+        Text('读取当前 B站账号的收藏夹、收藏的合集与稍后再看；登录失效时会提示重新扫码。')
+          .fontSize(11)
+          .fontColor($r('app.color.ds_text_muted'))
+          .width('100%')
+        Row({ space: 8 }) {
+          Button(this.biliFavBusy ? '正在加载…' : '打开我的收藏夹')
+            .height(34)
+            .fontSize(12)
+            .backgroundColor($r('app.color.ds_selected_bg'))
+            .fontColor($r('app.color.ds_primary_text'))
+            .enabled(!this.biliFavBusy)
+            .onClick(() => {
+              this.loadBiliFavorites();
+            })
+          if (this.biliFavMsg.length > 0) {
+            Text(this.biliFavMsg)
+              .fontSize(11)
+              .fontColor($r('app.color.ds_text_body'))
+              .layoutWeight(1)
+          }
+        }
+        .width('100%')
+      }
+      .width('100%')
+      .padding(12)
+      .borderRadius(12)
+      .backgroundColor($r('app.color.ds_card_bg'))
+
+      Column({ space: 8 }) {
+        Text('站点登录与账号状态')
+          .fontSize(14)
+          .fontColor($r('app.color.ds_text_primary'))
+          .width('100%')
+        Text('在官方页面手动完成授权后保存登录；Cookie 仅保存在应用沙箱，不写入日志。可随时退出并清除。')
+          .fontSize(11)
+          .fontColor($r('app.color.ds_text_muted'))
+          .width('100%')
+        if (this.siteMsg.length > 0) {
+          Text(this.siteMsg)
+            .fontSize(11)
+            .fontColor($r('app.color.ds_primary_text'))
+            .width('100%')
+        }
+        ForEach(SITE_LOGIN_SPECS, (spec: SiteLoginSpec) => {
+          Column({ space: 5 }) {
+            Text(spec.label)
+              .fontSize(13)
+              .fontColor($r('app.color.ds_text_primary'))
+              .width('100%')
+            Text(this.siteSummary(spec.site))
+              .fontSize(11)
+              .fontColor($r('app.color.ds_text_body'))
+              .width('100%')
+            Row({ space: 6 }) {
+              Button(this.siteAccount(spec.site) !== null ? '重新授权' : '前往登录')
+                .height(30)
+                .fontSize(11)
+                .backgroundColor($r('app.color.ds_selected_bg'))
+                .fontColor($r('app.color.ds_primary_text'))
+                .onClick(() => {
+                  this.openSiteLogin(spec.site);
+                })
+              Button('检查有效')
+                .height(30)
+                .fontSize(11)
+                .backgroundColor($r('app.color.ds_chip_bg'))
+                .fontColor($r('app.color.ds_text_secondary'))
+                .enabled(!this.siteBusy)
+                .onClick(() => {
+                  this.testSiteLogin(spec.site);
+                })
+              if (this.siteAccount(spec.site) !== null) {
+                Button('退出登录')
+                  .height(30)
+                  .fontSize(11)
+                  .backgroundColor($r('app.color.ds_error_bg_soft'))
+                  .fontColor($r('app.color.ds_error_text'))
+                  .onClick(() => {
+                    this.confirmLogoutSite(spec.site);
+                  })
+              }
+            }
+            .width('100%')
+          }
+          .width('100%')
+          .padding(8)
+          .borderRadius(8)
+          .backgroundColor($r('app.color.ds_chip_bg'))
+        }, (spec: SiteLoginSpec) => 'site-' + spec.site)
+      }
+      .width('100%')
+      .padding(12)
+      .borderRadius(12)
+      .backgroundColor($r('app.color.ds_card_bg'))
+
+      Column({ space: 8 }) {
+        Text('网络代理')
+          .fontSize(14)
+          .fontColor($r('app.color.ds_text_primary'))
+          .width('100%')
+        Text('例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080；留空表示直连。同时作用于 Python 解析/下载与 Go 网盘引擎的新任务。')
+          .fontSize(11)
+          .fontColor($r('app.color.ds_text_muted'))
+          .width('100%')
+        TextInput({ text: this.proxyUrl, placeholder: '留空为直连' })
+          .height(40)
+          .fontSize(12)
+          .backgroundColor($r('app.color.ds_input_bg'))
+          .fontColor($r('app.color.ds_text_primary'))
+          .onChange((value: string) => {
+            this.proxyUrl = value;
+          })
+        Row({ space: 8 }) {
+          Button('保存代理')
+            .height(32)
+            .fontSize(12)
+            .backgroundColor($r('app.color.ds_selected_bg'))
+            .fontColor($r('app.color.ds_primary_text'))
+            .onClick(() => {
+              this.applyProxy(true);
+            })
+          if (this.proxyMsg.length > 0) {
+            Text(this.proxyMsg)
+              .fontSize(11)
+              .fontColor($r('app.color.ds_text_body'))
+              .layoutWeight(1)
+          }
+        }
+        .width('100%')
+      }
+      .width('100%')
+      .padding(12)
+      .borderRadius(12)
+      .backgroundColor($r('app.color.ds_card_bg'))
+
+      Column({ space: 8 }) {
+        Text('解析内核、应用更新与诊断')
+          .fontSize(14)
+          .fontColor($r('app.color.ds_text_primary'))
+          .width('100%')
+        Text(this.coreVersion.length > 0 ? this.coreVersion : '点击下方按钮读取当前解析内核版本')
+          .fontSize(11)
+          .fontColor($r('app.color.ds_text_body'))
+          .width('100%')
+          .copyOption(CopyOptions.LocalDevice)
+        Row({ space: 6 }) {
+          Button('检查内核更新')
+            .height(30)
+            .fontSize(11)
+            .backgroundColor($r('app.color.ds_chip_bg'))
+            .fontColor($r('app.color.ds_text_secondary'))
+            .onClick(() => {
+              this.checkCoreLatest();
+            })
+          Button('重置为随包内核')
+            .height(30)
+            .fontSize(11)
+            .backgroundColor($r('app.color.ds_error_bg_soft'))
+            .fontColor($r('app.color.ds_error_text'))
+            .onClick(() => {
+              this.confirmResetCore();
+            })
+          Button('检查应用更新')
+            .height(30)
+            .fontSize(11)
+            .backgroundColor($r('app.color.ds_chip_bg'))
+            .fontColor($r('app.color.ds_text_secondary'))
+            .onClick(() => {
+              this.checkAppUpdate();
+            })
+        }
+        .width('100%')
+        if (this.coreLatestMsg.length > 0) {
+          Text(this.coreLatestMsg)
+            .fontSize(11)
+            .fontColor($r('app.color.ds_text_body'))
+            .width('100%')
+            .copyOption(CopyOptions.LocalDevice)
+        }
+        if (this.appLatestMsg.length > 0) {
+          Text(this.appLatestMsg)
+            .fontSize(11)
+            .fontColor($r('app.color.ds_text_body'))
+            .width('100%')
+            .copyOption(CopyOptions.LocalDevice)
+        }
+        if (this.updateMsg.length > 0) {
+          Text(this.updateMsg)
+            .fontSize(11)
+            .fontColor($r('app.color.ds_text_body'))
+            .width('100%')
+            .copyOption(CopyOptions.LocalDevice)
+        }
+        Row({ space: 6 }) {
+          Button('导出脱敏错误日志')
+            .height(30)
+            .fontSize(11)
+            .backgroundColor($r('app.color.ds_chip_bg'))
+            .fontColor($r('app.color.ds_text_secondary'))
+            .onClick(() => {
+              this.exportDiagnostics();
+            })
+          if (this.diagMsg.length > 0) {
+            Text(this.diagMsg)
+              .fontSize(11)
+              .fontColor($r('app.color.ds_text_body'))
+              .layoutWeight(1)
+          }
+        }
+        .width('100%')
+        Text('应用更新与解析内核更新相互独立；内核更新只接受受校验的版本，不下载或执行任意远程代码。')
+          .fontSize(11)
+          .fontColor($r('app.color.ds_text_muted'))
+          .width('100%')
+      }
+      .width('100%')
+      .padding(12)
+      .borderRadius(12)
+      .backgroundColor($r('app.color.ds_card_bg'))
+
+      Text('原版的封面保存、弹幕版、字号、仅 Wi-Fi 下载、流量节省提示、昵称头像与 Telegram 等设置仍在继续移植。')
         .fontSize(11)
         .fontColor($r('app.color.ds_text_muted'))
         .width('100%')
@@ -5531,10 +6629,50 @@ struct Index {
           .fontSize(13)
           .fontColor($r('app.color.ds_text_secondary'))
           .width('100%')
-        Text('说明：视频解析下载与网盘、磁力、种子下载均在应用内完成。仍在继续完善：Telegram 登录与文件浏览、站点登录与 Cookie 导入、评论/弹幕、剪辑/GIF、图文/小说/合集选集、封面、主题字号与组件更新。')
+        Text('说明：视频解析下载与网盘、磁力、种子下载均在应用内完成。仍在继续完善：Telegram 登录与文件浏览、本地字号、仅 Wi-Fi 下载、部分高级媒体处理与组件更新。')
           .fontSize(13)
           .fontColor($r('app.color.ds_text_secondary'))
           .width('100%')
+      }
+      .width('100%')
+      .padding(12)
+      .borderRadius(12)
+      .backgroundColor($r('app.color.ds_card_bg'))
+
+      Column({ space: 6 }) {
+        Text('原版帮助与反馈')
+          .fontSize(16)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.ds_text_primary'))
+          .width('100%')
+        if (this.helpRemoteMsg.length > 0) {
+          Text(this.helpRemoteMsg)
+            .fontSize(13)
+            .fontColor($r('app.color.ds_text_secondary'))
+            .width('100%')
+            .copyOption(CopyOptions.LocalDevice)
+        }
+        Text('问题反馈：https://github.com/MoyerZhang-Claude/link-downloader/issues')
+          .fontSize(12)
+          .fontColor($r('app.color.ds_primary_text'))
+          .width('100%')
+          .copyOption(CopyOptions.LocalDevice)
+        if (this.coreVersion.length > 0) {
+          Text(this.coreVersion)
+            .fontSize(11)
+            .fontColor($r('app.color.ds_text_muted'))
+            .width('100%')
+            .copyOption(CopyOptions.LocalDevice)
+        }
+        Button('加载原版帮助')
+          .height(32)
+          .fontSize(12)
+          .width('100%')
+          .backgroundColor($r('app.color.ds_selected_bg'))
+          .fontColor($r('app.color.ds_primary_text'))
+          .onClick(() => {
+            this.loadHelpRemote();
+          })
       }
       .width('100%')
       .padding(12)
@@ -5795,7 +6933,7 @@ struct Index {
         Column({ space: 8 }) {
           Row({ space: 8 }) {
             Column({ space: 2 }) {
-              Text('PikPak 授权登录')
+              Text(this.webOverlayTitle())
                 .fontSize(15)
                 .fontWeight(FontWeight.Medium)
                 .fontColor($r('app.color.ds_text_primary'))
@@ -5807,6 +6945,16 @@ struct Index {
                 .maxLines(1)
             }
             .layoutWeight(1)
+            if (this.panWebKind.indexOf('site:') === 0) {
+              Button('保存登录')
+                .height(32)
+                .fontSize(12)
+                .backgroundColor($r('app.color.ds_button'))
+                .fontColor($r('app.color.ds_on_primary'))
+                .onClick(() => {
+                  this.saveSiteCookiesFromWeb();
+                })
+            }
             Button('关闭')
               .height(32)
               .fontSize(12)
@@ -5851,6 +6999,194 @@ struct Index {
         .width('100%')
         .height('100%')
         .padding({ left: 12, right: 12, top: 56, bottom: 12 })
+        .backgroundColor($r('app.color.ds_page_bg'))
+      }
+
+      if (this.commentsOpen) {
+        Column({ space: 10 }) {
+          Row({ space: 8 }) {
+            Column({ space: 2 }) {
+              Text('评论获取与导出')
+                .fontSize(15)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.ds_text_primary'))
+                .width('100%')
+              Text(this.commentsTitle)
+                .fontSize(10)
+                .fontColor($r('app.color.ds_text_muted'))
+                .width('100%')
+                .maxLines(1)
+            }
+            .layoutWeight(1)
+            Button(this.commentsBusy ? '取消获取' : '关闭')
+              .height(32)
+              .fontSize(12)
+              .backgroundColor($r('app.color.ds_chip_bg'))
+              .fontColor($r('app.color.ds_text_secondary'))
+              .onClick(() => {
+                if (this.commentsBusy) {
+                  this.cancelComments();
+                } else {
+                  this.closeComments();
+                }
+              })
+          }
+          .width('100%')
+          Text('排序')
+            .fontSize(11)
+            .fontColor($r('app.color.ds_text_secondary'))
+            .width('100%')
+          Row({ space: 6 }) {
+            Text('热门（神评优先）')
+              .fontSize(12)
+              .fontColor(this.commentsSort === 'hot' ? $r('app.color.ds_primary_text') : $r('app.color.ds_text_secondary'))
+              .backgroundColor(this.commentsSort === 'hot' ? $r('app.color.ds_selected_bg') : $r('app.color.ds_chip_bg'))
+              .borderRadius(8)
+              .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+              .onClick(() => {
+                this.commentsSort = 'hot';
+              })
+            Text('最新')
+              .fontSize(12)
+              .fontColor(this.commentsSort === 'time' ? $r('app.color.ds_primary_text') : $r('app.color.ds_text_secondary'))
+              .backgroundColor(this.commentsSort === 'time' ? $r('app.color.ds_selected_bg') : $r('app.color.ds_chip_bg'))
+              .borderRadius(8)
+              .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+              .onClick(() => {
+                this.commentsSort = 'time';
+              })
+          }
+          .width('100%')
+          Row({ space: 8 }) {
+            Text('主评论上限')
+              .fontSize(11)
+              .fontColor($r('app.color.ds_text_secondary'))
+            Select([{ value: '50' }, { value: '100' }, { value: '200' }, { value: '500' }])
+              .selected(this.commentsMax === 50 ? 0 : (this.commentsMax === 100 ? 1 : (this.commentsMax === 200 ? 2 : 3)))
+              .value(this.commentsMax.toString())
+              .font({ size: 12 })
+              .onSelect((index: number) => {
+                const vals: number[] = [50, 100, 200, 500];
+                if (index >= 0 && index < vals.length) {
+                  this.commentsMax = vals[index];
+                }
+              })
+            Text('导出格式')
+              .fontSize(11)
+              .fontColor($r('app.color.ds_text_secondary'))
+            Select([{ value: '网页 HTML' }, { value: 'Excel' }, { value: 'CSV' }])
+              .selected(this.commentsFormat === 'html' ? 0 : (this.commentsFormat === 'xlsx' ? 1 : 2))
+              .value(this.commentsFormat === 'html' ? '网页 HTML' : (this.commentsFormat === 'xlsx' ? 'Excel' : 'CSV'))
+              .font({ size: 12 })
+              .onSelect((index: number) => {
+                this.commentsFormat = index === 0 ? 'html' : (index === 1 ? 'xlsx' : 'csv');
+              })
+          }
+          .width('100%')
+          Row({ space: 6 }) {
+            Text('包含回复')
+              .fontSize(11)
+              .fontColor($r('app.color.ds_text_secondary'))
+              .layoutWeight(1)
+            Toggle({ type: ToggleType.Switch, isOn: this.commentsSubMode === 'limit' })
+              .selectedColor($r('app.color.ds_primary'))
+              .switchPointColor($r('app.color.ds_on_primary'))
+              .onChange((isOn: boolean) => {
+                this.commentsSubMode = isOn ? 'limit' : 'none';
+              })
+            Text('下载图片')
+              .fontSize(11)
+              .fontColor($r('app.color.ds_text_secondary'))
+            Toggle({ type: ToggleType.Switch, isOn: this.commentsImages })
+              .selectedColor($r('app.color.ds_primary'))
+              .switchPointColor($r('app.color.ds_on_primary'))
+              .onChange((isOn: boolean) => {
+                this.commentsImages = isOn;
+              })
+            Text('头像')
+              .fontSize(11)
+              .fontColor($r('app.color.ds_text_secondary'))
+            Toggle({ type: ToggleType.Switch, isOn: this.commentsAvatars })
+              .selectedColor($r('app.color.ds_primary'))
+              .switchPointColor($r('app.color.ds_on_primary'))
+              .onChange((isOn: boolean) => {
+                this.commentsAvatars = isOn;
+              })
+          }
+          .width('100%')
+          Button(this.commentsBusy ? '正在获取…' : '开始获取评论')
+            .height(38)
+            .fontSize(13)
+            .width('100%')
+            .backgroundColor($r('app.color.ds_button'))
+            .fontColor($r('app.color.ds_on_primary'))
+            .enabled(!this.commentsBusy)
+            .onClick(() => {
+              this.startCommentsFetch();
+            })
+          if (this.commentsProgress.length > 0) {
+            Text('进度：' + this.commentsProgress)
+              .fontSize(11)
+              .fontColor($r('app.color.ds_primary_text'))
+              .width('100%')
+          }
+          if (this.commentsMsg.length > 0) {
+            Text(this.commentsMsg)
+              .fontSize(11)
+              .fontColor($r('app.color.ds_text_body'))
+              .width('100%')
+          }
+          if (this.commentsNeedLogin) {
+            Button('前往 B站登录 / 重新授权')
+              .height(32)
+              .fontSize(12)
+              .width('100%')
+              .backgroundColor($r('app.color.ds_selected_bg'))
+              .fontColor($r('app.color.ds_primary_text'))
+              .onClick(() => {
+                this.closeComments();
+                this.page = 'settings';
+              })
+          }
+          Scroll() {
+            Column({ space: 6 }) {
+              ForEach(this.commentsFiles, (f: CommentFileItem) => {
+                Row({ space: 8 }) {
+                  Column({ space: 2 }) {
+                    Text(f.label)
+                      .fontSize(12)
+                      .fontColor($r('app.color.ds_text_primary'))
+                      .width('100%')
+                    Text(f.path)
+                      .fontSize(10)
+                      .fontColor($r('app.color.ds_text_muted'))
+                      .width('100%')
+                      .maxLines(1)
+                  }
+                  .layoutWeight(1)
+                  Button('导出')
+                    .height(30)
+                    .fontSize(11)
+                    .backgroundColor($r('app.color.ds_selected_bg'))
+                    .fontColor($r('app.color.ds_primary_text'))
+                    .onClick(() => {
+                      this.saveCommentFile(f);
+                    })
+                }
+                .width('100%')
+                .padding(8)
+                .borderRadius(8)
+                .backgroundColor($r('app.color.ds_chip_bg'))
+              }, (f: CommentFileItem) => f.format)
+            }
+            .width('100%')
+          }
+          .layoutWeight(1)
+          .width('100%')
+        }
+        .width('100%')
+        .height('100%')
+        .padding({ left: 16, right: 16, top: 64, bottom: 16 })
         .backgroundColor($r('app.color.ds_page_bg'))
       }
 

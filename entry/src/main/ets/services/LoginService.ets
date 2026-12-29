@@ -7,6 +7,7 @@ interface LoginRpcJob {
   kind: string;
   gen: number;
   path: string;
+  topic: string;
 }
 
 /**
@@ -21,6 +22,7 @@ export class LoginService {
   onBiliStatus: (status: BiliStatus) => void = () => {};
   onNotice: (message: string) => void = () => {};
   onError: (message: string) => void = () => {};
+  onGeneric: (topic: string, result: Object | null, error: string) => void = () => {};
 
   private qrGen: number = 0;
   private statusGen: number = 0;
@@ -46,20 +48,38 @@ export class LoginService {
     }, 120);
   }
 
-  private submit(kind: string, name: string, argsJson: string, gen: number, path: string = ''): void {
+  private parseObject(raw: Object | null | undefined): Object | null {
+    if (raw === null || raw === undefined) {
+      return null;
+    }
+    if (typeof raw === 'string') {
+      try {
+        return JSON.parse(raw as string) as Object;
+      } catch (e) {
+        return null;
+      }
+    }
+    return raw;
+  }
+
+  callRpcTopic(topic: string, name: string, argsJson: string, gen: number = 0): void {
+    this.submit('generic', name, argsJson, gen, '', topic);
+  }
+
+  private submit(kind: string, name: string, argsJson: string, gen: number, path: string = '', topic: string = ''): void {
     let ack: RpcAck;
     try {
       ack = this.bridge.rpcSubmit(name, argsJson);
     } catch (e) {
       const err = e as Error;
-      this.handleRpcFailure(kind, gen, err.message ?? String(e));
+      this.handleRpcFailure(kind, gen, err.message ?? String(e), topic);
       return;
     }
     if (!ack.ok || !ack.id) {
-      this.handleRpcFailure(kind, gen, ack.error ?? '后台任务提交失败');
+      this.handleRpcFailure(kind, gen, ack.error ?? '后台任务提交失败', topic);
       return;
     }
-    this.pending.push({ id: ack.id, kind: kind, gen: gen, path: path });
+    this.pending.push({ id: ack.id, kind: kind, gen: gen, path: path, topic: topic });
     this.ensureRpcTimer();
   }
 
@@ -80,7 +100,7 @@ export class LoginService {
       } catch (e) {
         const err = e as Error;
         this.removeJob(job.id);
-        this.handleRpcFailure(job.kind, job.gen, err.message ?? String(e));
+        this.handleRpcFailure(job.kind, job.gen, err.message ?? String(e), job.topic);
         continue;
       }
       if (reply.state === 'pending') {
@@ -90,7 +110,7 @@ export class LoginService {
       if (reply.state === 'done' && reply.ok) {
         this.handleRpcDone(job, reply);
       } else {
-        this.handleRpcFailure(job.kind, job.gen, reply.error ?? '网络请求失败');
+        this.handleRpcFailure(job.kind, job.gen, reply.error ?? '网络请求失败', job.topic);
       }
     }
   }
@@ -104,11 +124,16 @@ export class LoginService {
   }
 
   private handleRpcDone(job: LoginRpcJob, reply: RpcReply): void {
+    if (job.kind === 'generic') {
+      const generic = this.parseObject(reply.result) ?? null;
+      this.onGeneric(job.topic, generic, generic === null ? '响应解析失败' : '');
+      return;
+    }
     if (job.kind === 'status') {
       if (job.gen !== this.statusGen) {
         return;
       }
-      const st = reply.result as BiliStatus;
+      const st = (this.parseObject(reply.result) ?? {}) as BiliStatus;
       this.onBiliStatus(st ?? { offline: true, error: '账号状态为空' });
       return;
     }
@@ -116,7 +141,7 @@ export class LoginService {
       if (job.gen !== this.statusGen) {
         return;
       }
-      const st = reply.result as BiliStatus;
+      const st = (this.parseObject(reply.result) ?? {}) as BiliStatus;
       this.cancelQr();
       this.onBiliStatus(st ?? { logged_in: false });
       this.onNotice('已退出 B站登录');
@@ -129,7 +154,7 @@ export class LoginService {
       if (!this.qrActive) {
         return;
       }
-      const qr = reply.result as QrReply;
+      const qr = (this.parseObject(reply.result) ?? null) as QrReply | null;
       if (!qr || qr.error) {
         this.stopQrTimer();
         this.qrReady = false;
@@ -149,11 +174,11 @@ export class LoginService {
       if (!this.qrActive) {
         return;
       }
-      this.handleQrReply(reply.result as QrReply);
+      this.handleQrReply((this.parseObject(reply.result) ?? null) as QrReply | null);
     }
   }
 
-  private handleQrReply(reply: QrReply): void {
+  private handleQrReply(reply: QrReply | null): void {
     if (!reply) {
       this.handleQrFailure('查询登录状态失败: 空响应');
       return;
@@ -201,7 +226,11 @@ export class LoginService {
     }
   }
 
-  private handleRpcFailure(kind: string, gen: number, message: string): void {
+  private handleRpcFailure(kind: string, gen: number, message: string, topic: string = ''): void {
+    if (kind === 'generic') {
+      this.onGeneric(topic, null, message);
+      return;
+    }
     if (kind === 'status') {
       if (gen === this.statusGen) {
         this.onError('刷新 B站账号状态失败: ' + message);

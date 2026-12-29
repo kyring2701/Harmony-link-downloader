@@ -45,6 +45,32 @@ PYTHON_CONTRACT = {
     "bili_logout": ("android_bridge", "bili_logout()"),
     "_phone_options": ("android_bridge", "_phone_options(info)"),
     "comments_fetch": ("android_bridge", "comments_fetch(url, opts_json, out_root, callback, yt_key='')"),
+    "history_delete_selected": ("android_bridge", "history_delete_selected(mode, kind, section, search, ids_json)"),
+    "history_details": ("android_bridge", "history_details(row_id, media_json, where)"),
+    "history_item": ("android_bridge", "history_item(row_id)"),
+    "history_move": ("android_bridge", "history_move(row_id, section_id)"),
+    "history_outputs": ("android_bridge", "history_outputs(row_id)"),
+    "history_rename": ("android_bridge", "history_rename(row_id, title)"),
+    "history_targets": ("android_bridge", "history_targets(mode, kind, section, search)"),
+    "parse_move": ("android_bridge", "parse_move(row_id, section_id)"),
+    "parse_rename": ("android_bridge", "parse_rename(row_id, title)"),
+    "parsed_details": ("android_bridge", "parsed_details(key, url)"),
+    "section_create": ("android_bridge", "section_create(name, icon, kind='video')"),
+    "section_delete": ("android_bridge", "section_delete(section_id)"),
+    "help_json": ("android_bridge", "help_json()"),
+    "core_info": ("android_bridge", "core_info()"),
+    "core_latest": ("android_bridge", "core_latest(channel='stable')"),
+    "core_reset": ("android_bridge", "core_reset()"),
+    "app_check": ("android_bridge", "app_check(current)"),
+    "bili_favorites": ("android_bridge", "bili_favorites()"),
+    "site_cookies_save": ("android_bridge", "site_cookies_save(site, cookies_json)"),
+    "cookies_status": ("android_bridge", "cookies_status()"),
+    "cookies_clear": ("android_bridge", "cookies_clear(site='')"),
+    "logins_check": ("android_bridge", "logins_check(force=False)"),
+    "login_test": ("android_bridge", "login_test(site)"),
+    "cookies_preview": ("android_bridge", "cookies_preview(text)"),
+    "cookies_accept": ("android_bridge", "cookies_accept(text, selected)"),
+    "danmaku_prepare": ("android_bridge", "danmaku_prepare(key, index, out_dir, start=0.0, end=0.0, area=75, callback=None)"),
     "DownloadManager._build_opts": ("app.core.manager", "DownloadManager._build_opts(self, task, logger)"),
     "DownloadManager._extract_audio": ("app.core.manager", "DownloadManager._extract_audio(self, task, source)"),
     "fastdl.set_rate_limit": ("app.fastdl", "set_rate_limit(bytes_per_sec)"),
@@ -457,6 +483,9 @@ def build_manifest(root):
             d["methods"] = list(methods)
         return d
     py_methods = [n for n in PYTHON_CONTRACT if not n.startswith("_") and "." not in n and n not in ("comments_fetch",)]
+    bridge_src = (root / "python" / "bridge.py").read_text(encoding="utf-8")
+    m_rpc = re.search(r"RPC_CALL_WHITELIST\s*=\s*frozenset\(\{(.*?)\}\)", bridge_src, re.S)
+    rpc_whitelist = sorted(re.findall(r"['\"]([\w]+)['\"]", m_rpc.group(1))) if m_rpc else []
     providers_allowed = [p["id"] for p in providers if p["allowed"] and not p["deferred"]]
     capabilities = {
         "schemaVersion": 1,
@@ -468,7 +497,7 @@ def build_manifest(root):
                 "available": bool(py["ok"]),
                 "runtimeCheck": "bridge.status.ready",
                 "whitelist": sorted(k for k in PYTHON_CONTRACT if not k.startswith("_") and "." not in k),
-                "rpcWhitelist": ["bili_logout", "bili_status", "qr_poll", "qr_start"],
+                "rpcWhitelist": rpc_whitelist,
                 "methods": sorted(py["resolved"].keys()),
                 "dependencies": deps,
                 "capabilities": {
@@ -476,8 +505,10 @@ def build_manifest(root):
                     "collections": cap(True, py["ok"], True, True, True, ["collection_entries", "collection_more", "collection_switch", "bili_favorites"]),
                     "pagination": cap(True, py["ok"], True, True, True, ["collection_more", "history_list", "parse_list"]),
                     "subtitles": cap(True, py["ok"], True, True, True, ["_download_subs"]),
-                    "comments": cap(True, py["ok"], True, False, False, ["comments_fetch"]),
-                    "login": cap(True, py["ok"], True, True, True, ["qr_start", "qr_poll", "bili_status", "bili_logout", "save_bilibili_cookies"]),
+                    "comments": cap(True, py["ok"], True, True, True, ["comments_fetch", "comments_status", "comments_cancel", "danmaku_prepare", "cover"]),
+                    "login": cap(True, py["ok"], True, True, True, ["qr_start", "qr_poll", "bili_status", "bili_logout", "save_bilibili_cookies", "site_cookies_save", "cookies_status", "cookies_clear", "logins_check", "login_test", "cookies_preview", "cookies_accept"]),
+                    "historyManage": cap(True, py["ok"], True, True, True, ["history_rename", "history_move", "history_delete_selected", "parse_rename", "parse_move", "section_create", "section_delete"]),
+                    "coreInfo": cap(True, py["ok"], True, True, True, ["core_info", "core_latest", "core_reset", "app_check", "help_json"]),
                     "loginQr": cap(True, py["ok"], True, True, True, ["qr_start", "qr_poll"]),
                     "dynamicRateLimit": cap(True, "yt-dlp" in deps, True, True, True, ["set_rate_limit"]),
                     "mediaCaps": cap(True, "mutagen" in deps, True, True, True, ["set_media_caps", "set_connections", "set_codec_pref", "set_show_hdr"]),

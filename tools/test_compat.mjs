@@ -29,7 +29,9 @@ const files = [
   ['models/DownloadTask.ets', 'DownloadTask.cjs'], ['services/TaskCompat.ets', 'TaskCompat.cjs'],
   ['generated/Capabilities.ets', 'CapabilitiesGen.cjs'], ['services/Capabilities.ets', 'Capabilities.cjs'],
   ['services/RuntimeCompat.ets', 'RuntimeCompat.cjs'], ['services/VideoFormatPolicy.ets', 'VideoFormatPolicy.cjs'],
-  ['stores/DownloadStore.ets', 'DownloadStore.cjs']
+  ['stores/DownloadStore.ets', 'DownloadStore.cjs'],
+  ['services/SiteLoginService.ets', 'SiteLoginService.cjs'],
+  ['services/ContentService.ets', 'ContentService.cjs']
 ];
 for (const [rel, out] of files) {
   const src = fs.readFileSync(path.join(root, 'entry/src/main/ets', rel), 'utf8');
@@ -45,6 +47,8 @@ const {
 const { pickDefaultFormat, formatOptionLabel } = require(path.join(outDir, 'VideoFormatPolicy.cjs'));
 const { DownloadStore, DOWNLOAD_STORE_SCHEMA_VERSION } = require(path.join(outDir, 'DownloadStore.cjs'));
 const { DownloadTaskState, isTerminalState, shouldAcceptDownloadProgress } = require(path.join(outDir, 'DownloadTask.cjs'));
+const { SiteLoginService, SITE_LOGIN_SPECS } = require(path.join(outDir, 'SiteLoginService.cjs'));
+const { ContentService } = require(path.join(outDir, 'ContentService.cjs'));
 
 let passed = 0;
 function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); passed++; }
@@ -55,7 +59,8 @@ assert(Capabilities.pythonReady(true, '') === true, 'python ready');
 assert(Capabilities.pythonReady(false, '') === false, 'python not ready');
 assert(Capabilities.pythonReady(true, 'init failed') === false, 'python init error');
 assert(Capabilities.capabilityAllowed('python', 'collections') === true, 'python collections allowed');
-assert(Capabilities.capabilityAllowed('python', 'comments') === false, 'comments not integrated');
+assert(Capabilities.capabilityAllowed('python', 'comments') === true, 'comments integrated');
+assert(Capabilities.capabilityAllowed('python', 'login') === true, 'site login integrated');
 const unknownCap = Capabilities.capability('go', 'noSuchCapability');
 assert(unknownCap.interface === false && unknownCap.allowed === false, 'unknown capability conservative false');
 assert(Capabilities.capabilityAllowed('go', 'dynamicRateLimit') === true, 'go speed extension available in manifest');
@@ -67,6 +72,23 @@ assert(Capabilities.goCommandSupported('noSuchCommand', null) === false, 'unknow
 assert(Capabilities.goAvailable('1.1.0', null) === true, 'go available old engine');
 assert(Capabilities.goAvailable('', null) === false, 'go version missing false');
 assert(Capabilities.capabilityAllowed('python', 'dynamicRateLimit') === true, 'python rate limit');
+
+// 1b) 站点登录与评论业务纯逻辑
+assert(SITE_LOGIN_SPECS.length === 3, 'three site login specs');
+assert(SiteLoginService.hostAllowed('https://yuanbao.tencent.com/chat', 'tencent.com') === true, 'yuanbao host allowed');
+assert(SiteLoginService.hostAllowed('https://evil.example.com/?tencent.com', 'tencent.com') === false, 'lookalike host rejected');
+assert(SiteLoginService.hostAllowed('https://eviltencent.com/', 'tencent.com') === false, 'suffix confusion rejected');
+assert(SiteLoginService.hostAllowed('http://www.pixiv.net/', 'pixiv.net') === false, 'non-https rejected');
+assert(SiteLoginService.hostAllowedForKind('https://accounts.pixiv.net/auth', 'site:pixiv.net') === true, 'site kind allowed');
+const cookies = JSON.parse(SiteLoginService.buildCookiesJson(SITE_LOGIN_SPECS[0], ['a=1; b=2', 'b=3; c=x=y']));
+assert(cookies['tencent.com'].a === '1' && cookies['tencent.com'].b === '3' && cookies['tencent.com'].c === 'x=y', 'cookie headers merged');
+assert(ContentService.commentsSupported('https://www.bilibili.com/video/BV1xx') === true, 'bilibili comments supported');
+assert(ContentService.commentsSupported('https://www.youtube.com/watch?v=x') === true, 'youtube comments supported');
+assert(ContentService.commentsSupported('https://example.com/v') === false, 'unknown site comments unsupported');
+const cfiles = ContentService.resultFiles({ out_dir: '/o/x', files: { html: 'a.html', xlsx: 'b.xlsx' } });
+assert(cfiles.length === 2 && cfiles[0].path === '/o/x/a.html' && cfiles[1].format === 'xlsx', 'comment result files mapped');
+assert(ContentService.progressText({ phase: '主评论', main: 3, main_total: 10, sub: 2, media: 1, media_total: 4 }).includes('主评论 3/10'), 'comment progress text');
+assert(ContentService.defaultOptions().formats[0] === 'html', 'default comment export format');
 
 // 2) Provider 开放策略与暂缓
 assert(Capabilities.providerAllowed('baidu') === true, 'baidu allowed');

@@ -23,6 +23,7 @@ export interface VideoInfo {
   key?: string;
   title?: string;
   platform?: string;
+  extractor?: string;
   uploader?: string;
   duration?: number;
   url?: string;
@@ -33,6 +34,10 @@ export interface VideoInfo {
   subs?: string[];
   options?: OptionItem[];
   collection?: CollectionInfo;
+  comment_count?: number;
+  danmaku?: boolean;
+  images?: Object[];
+  series_url?: string;
 }
 
 export interface CollectionInfo {
@@ -242,4 +247,5 @@ export interface SettingsRec {
   audioOnly?: boolean;
   audioQuality?: string;
   speedLimitKB?: number;
+  proxy?: string;
 }

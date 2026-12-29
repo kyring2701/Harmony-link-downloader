@@ -24,15 +24,57 @@ STATE = {
     'pins': {},
     'cancel_mode': '', 'parse_busy': False, 'download_busy': False,
     'connections': 8, 'speed_limit_kb': 0, 'apply_connections': None,
+    'comments_cancel': False, 'comments_progress': {},
+    'proxy': '',
 }
 SPEED_PATCHED = False
 # 鸿蒙侧合法业务调用的显式白名单：NAPI 不可用任意名字反射上游内部方法。
 BRIDGE_CALL_WHITELIST = frozenset({
     'collection_entries', 'collection_more', 'cover', 'history_add', 'history_clear',
-    'history_delete', 'history_list', 'history_sections', 'parse_clear', 'parse_counts',
-    'parse_delete', 'parse_list', 'set_codec_pref', 'set_connections', 'set_show_hdr',
+    'history_delete', 'history_delete_selected', 'history_details', 'history_item',
+    'history_list', 'history_move', 'history_outputs', 'history_rename',
+    'history_sections', 'history_targets', 'parse_clear', 'parse_counts', 'parse_delete',
+    'parse_list', 'parse_move', 'parse_rename', 'parsed_details', 'section_create',
+    'section_delete', 'set_codec_pref', 'set_connections', 'set_show_hdr',
+    'help_json', 'core_info', 'core_reset',
 })
-RPC_CALL_WHITELIST = frozenset({'qr_poll', 'bili_status', 'qr_start', 'bili_logout'})
+RPC_CALL_WHITELIST = frozenset({
+    'qr_poll', 'bili_status', 'qr_start', 'bili_logout',
+    'bili_favorites', 'site_cookies_save', 'cookies_status', 'cookies_clear',
+    'logins_check', 'login_test', 'cookies_preview', 'cookies_accept',
+    'core_info', 'core_latest', 'core_reset', 'app_check',
+    'comments_fetch', 'comments_status', 'comments_cancel', 'danmaku_prepare',
+})
+INTERNAL_RPC_NAMES = frozenset({'comments_status', 'comments_cancel'})
+
+
+class _CommentsCallback:
+    def is_cancelled(self):
+        return bool(STATE.get('comments_cancel'))
+
+    def on_progress(self, raw):
+        try:
+            STATE['comments_progress'] = json.loads(raw)
+        except Exception:
+            STATE['comments_progress'] = {'message': str(raw)[:200]}
+
+
+def _run_comments_job(job):
+    job_id = job['id']
+    try:
+        ab = STATE['ab']
+        values = dict(job.get('args') or {})
+        values['callback'] = _CommentsCallback()
+        STATE['comments_cancel'] = False
+        STATE['comments_progress'] = {}
+        result = ab.comments_fetch(**values)
+        result = json.loads(json.dumps(result, ensure_ascii=False))
+        entry = {'ok': True, 'state': 'done', 'result': result, 'error': ''}
+    except Exception as e:
+        _log('rpc comments_fetch error: ' + traceback.format_exc())
+        entry = {'ok': False, 'state': 'error', 'result': None, 'error': _error(e)}
+    with RPC_LOCK:
+        RPC_RESULTS[job_id] = entry
 MAX_KEYS = 64
 KEYS_LOCK = threading.Lock()
 
@@ -84,6 +126,22 @@ def _rpc_worker():
                 raise RuntimeError('内核尚未初始化')
             if job['name'] not in RPC_CALL_WHITELIST:
                 raise PermissionError('接口未授权: ' + str(job['name']))
+            if job['name'] == 'comments_fetch':
+                threading.Thread(target=_run_comments_job, args=(job,), daemon=True).start()
+                continue
+            if job['name'] == 'comments_status':
+                result = {'progress': STATE.get('comments_progress') or {},
+                          'cancel_requested': bool(STATE.get('comments_cancel'))}
+                entry = {'ok': True, 'state': 'done', 'result': result, 'error': ''}
+                with RPC_LOCK:
+                    RPC_RESULTS[job_id] = entry
+                continue
+            if job['name'] == 'comments_cancel':
+                STATE['comments_cancel'] = True
+                entry = {'ok': True, 'state': 'done', 'result': {'ok': True}, 'error': ''}
+                with RPC_LOCK:
+                    RPC_RESULTS[job_id] = entry
+                continue
             fn = getattr(ab, job['name'], None)
             if not callable(fn):
                 raise RuntimeError('未知接口: ' + str(job['name']))
@@ -109,7 +167,7 @@ def _rpc_submit(payload):
     if ab is None:
         return {'ok': False, 'id': '', 'error': '内核尚未初始化'}
     fn = getattr(ab, name, None)
-    if not callable(fn):
+    if name not in INTERNAL_RPC_NAMES and not callable(fn):
         return {'ok': False, 'id': '', 'error': '未知接口'}
     with RPC_LOCK:
         RPC_SEQ += 1
@@ -455,6 +513,23 @@ def _set_speed_limit(payload):
     }
 
 
+def _install_proxy_patch(ab):
+    try:
+        if getattr(ab, '_ohos_orig_settings', None) is None:
+            orig = ab._settings
+            ab._ohos_orig_settings = orig
+            def _settings_with_proxy():
+                settings = orig()
+                try:
+                    settings.proxy = str(STATE.get('proxy') or '')
+                except Exception:
+                    pass
+                return settings
+            ab._settings = _settings_with_proxy
+    except Exception:
+        _log('proxy patch error: ' + traceback.format_exc())
+
+
 def _do_init(payload):
     if STATE['ready']:
         return {'ok': True}
@@ -465,6 +540,7 @@ def _do_init(payload):
     os.makedirs(files, exist_ok=True)
     os.makedirs(cache, exist_ok=True)
     ab.init(files, cache)
+    _install_proxy_patch(ab)
     ab.set_media_caps(_MediaCaps())
     try:
         preferred_connections = max(1, min(32, int(payload.get('connections') or 8)))
@@ -612,6 +688,15 @@ def invoke(method, args):
             return _reply(_do_init(payload))
         if method == 'set_speed_limit':
             return _reply(_set_speed_limit(payload))
+        if method == 'set_proxy':
+            raw = str(payload.get('proxy') or '').strip()[:500]
+            if raw and not (raw.startswith('http://') or raw.startswith('https://') or raw.startswith('socks')):
+                return _reply({'ok': False, 'error': '代理地址需以 http://、https:// 或 socks 开头'})
+            STATE['proxy'] = raw
+            ab = STATE.get('ab')
+            if ab is not None:
+                _install_proxy_patch(ab)
+            return _reply({'ok': True})
         if method == 'rpc_submit':
             return _reply(_rpc_submit(payload))
         if method == 'rpc_take':

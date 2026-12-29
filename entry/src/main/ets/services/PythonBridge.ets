@@ -77,6 +77,11 @@ export class PythonBridge {
   }
 
   /** 应用级下载限速（KB/s，0 表示不限速）；视频与网盘设置共用该值。 */
+  setProxy(proxy: string): Ack {
+    const raw = linkdown.invoke('set_proxy', JSON.stringify({ proxy: proxy }));
+    return parseAck(raw, 'invoke');
+  }
+
   setSpeedLimitKB(speedLimitKB: number): Ack {
     const raw = linkdown.invoke('set_speed_limit', JSON.stringify({ speed_limit_kb: speedLimitKB }));
     return parseAck(raw, 'invoke');

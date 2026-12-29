@@ -76,3 +76,7 @@
 - 能力描述：`entry/src/main/ets/generated/Capabilities.ets` 为构建期静态清单（`python3 tools/host_compat.py --write`），区分接口存在/依赖可用/鸿蒙可执行/客户端已接入/当前版本允许开放；运行时 `services/Capabilities.ets` 仅读取静态清单与已有 ready 状态，不初始化第二引擎、不高频轮询；旧引擎无能力接口时按协议基线命令保守回退。
 - Provider 与设置：`Capabilities.ets` 统一 Provider 描述（ID/名称/图标回退/登录方式/目录/批量/续传/分享/版本要求）；Telegram、UC、迅雷集中暂缓，未知 Provider 默认不开放；设置描述支持 boolean/enum/number/text、默认值/范围/能力条件，当前接入 connections/codecPref/showHdr/speedLimitKB/saveDir 校验。
 - 数据兼容：`DownloadStore.ets` 保持旧任务字段，`schemaVersion=2` 包装并幂等迁移旧数组与 v2 数据，保留未知较新版本与损坏内容（只读/备份不覆盖）；`services/TaskCompat.ets` 在服务边界转换 Python/Go 任务状态、进度、文件、重试、登录错误与媒体格式；不重写数据库、不触碰 AssetStore 与 Go 账号数据。
+
+## 10. R4 新增业务桥接（2026-12-29）
+- `python/bridge.py` `call` 白名单新增历史/解析记录管理（`history_delete_selected/history_details/history_item/history_move/history_outputs/history_rename/history_targets/parse_move/parse_rename/parsed_details/section_create/section_delete`）及 `help_json/core_info/core_reset`；RPC 线程白名单新增 `logins_check/login_test/cookies_status/cookies_clear/cookies_preview/cookies_accept/site_cookies_save/bili_favorites/core_info/core_latest/core_reset/app_check/comments_fetch/comments_status/comments_cancel/danmaku_prepare`。`comments_fetch` 通过 `_CommentsCallback` 在独立线程上报进度并响应取消；`set_proxy` 注入 Python `Settings.proxy`，参数仅接受 `http://`/`https://`/`socks` 前缀。
+- ArkTS 侧 `PythonBridge.setProxy`、`LoginService.callRpcTopic/onGeneric`、`SiteLoginService`、`ContentService` 复用统一 RPC 队列与界面回调；站点 ArkWeb 仅允许对应 HTTPS 官方域名，Cookie 不落日志。

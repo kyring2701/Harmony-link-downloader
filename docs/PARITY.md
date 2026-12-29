@@ -20,9 +20,9 @@
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | UI-001 | 视频链接解析 | android/app/src/main/java/com/videodl/app/HomeUi.kt | entry/src/main/ets/pages/Index.ets:homeContent | ArkUI；PythonBridge | 模拟器验证通过 | 历史模拟器验证通过（上一轮记录）：基础链接解析；2026-12-28 通过：原始分享文本/纯链接/安全控件粘贴按钮/冷热分享/批量多链接提取与解析一致（离线 20 例通过；批量 2/2 成功） | 高 | 仅基础卡片与抽屉；缺完整 ResultList/MenuItem |
 | VID-004 | 视频链接解析 | android/app/src/main/java/com/videodl/app/MainViewModel.kt | entry/src/main/ets/pages/Index.ets | Python；yt-dlp | 部分实现 | 历史模拟器冒烟：TED 解析 | 高 | 未逐站核验，站点差异能力未补齐 |
-| VID-019 | 视频链接解析 | android/app/src/main/java/com/videodl/app/LoginModel.kt | — | Python pixiv_verify_private | 未实现 | 未测试 | 中 | 无私密内容校验与登录 |
+| VID-019 | 视频链接解析 | android/app/src/main/java/com/videodl/app/LoginModel.kt | entry/src/main/ets/services/SiteLoginService.ets；entry/src/main/ets/pages/Index.ets；python/bridge.py | Python pixiv_verify_private | 部分实现 | 2026-12-29 R4 第二阶段：新增站点登录页 ArkWeb（pixiv.net 域名限制）、Cookie 保存/校验/退出及 Pixiv 桥接复用；离线构建/单测通过，未上模拟器 | 中 | 未完成实际账号私密内容解析与图库批量保存验证 |
 | VID-020 | 视频链接解析 | android/app/src/main/java/com/videodl/app/JsEngine.kt | — | ArkWeb；JavaScript 桥 | 未实现 | 未测试 | 中 | 未实现网页嗅探与 JS 回调替代 |
-| VID-027 | 视频链接解析 | android/app/src/main/java/com/videodl/app/SiteLoginActivity.kt | — | Python；腾讯元宝登录 | 未实现 | 未测试。2026-12-29 模拟器实测解析失败：提示需要登录腾讯元宝，但鸿蒙应用内没有元宝登录入口 | 中 | [阻塞] 缺少腾讯元宝登录入口，视频号解析不可达；需先补齐应用内腾讯元宝登录与凭据桥接，再验证视频号解析/下载 |
+| VID-027 | 视频链接解析 | android/app/src/main/java/com/videodl/app/SiteLoginActivity.kt | entry/src/main/ets/services/SiteLoginService.ets；entry/src/main/ets/pages/Index.ets；python/bridge.py | Python；腾讯元宝登录 | 部分实现 | 2026-12-29 R4 第二阶段：新增视频卡片元宝登录入口、官方授权 ArkWeb（腾讯域名白名单）、Cookie 保存与登录校验/退出，复用重新解析与统一下载；离线构建/单测通过，未上模拟器 | 中 | [阻塞] 待用户主动完成腾讯元宝授权后验证视频号端到端；待用户在应用内完成腾讯元宝登录并在模拟器验证视频号解析/下载 |
 
 ## 视频下载
 
@@ -39,7 +39,7 @@
 | VID-010 | 视频下载 | android/app/src/main/java/com/videodl/app/DownloadRepo.kt | entry/src/main/ets/pages/Index.ets；python/bridge.py | Python；yt-dlp | 部分实现 | 历史模拟器冒烟：TED 字幕通过 | 高 | B站及其他站点字幕未逐项验证 |
 | VID-013 | 视频下载 | android/app/src/main/java/com/videodl/app/HistoryModel.kt | — | Python collection_more | 未实现 | 未测试 | 中 | 仅单层合集入口 |
 | VID-014 | 视频下载 | android/app/src/main/java/com/videodl/app/DownloadRepo.kt | — | Python；yt-dlp | 未实现 | 未测试 | 中 | 无直播检测/录制流程 |
-| VID-015 | 视频下载 | android/app/src/main/java/com/videodl/app/DanmakuGl.kt | — | Python danmaku_prepare；OpenGL | 未实现 | 未测试 | 低 | 无弹幕桥接与渲染 |
+| VID-015 | 视频下载 | android/app/src/main/java/com/videodl/app/DanmakuGl.kt | python/bridge.py；entry/src/main/ets/services/ContentService.ets；entry/src/main/ets/pages/Index.ets | Python danmaku_prepare；OpenGL | 部分实现 | 2026-12-29 R4 第二阶段：桥接 danmaku_prepare 已接入，视频卡片可保存弹幕 XML；渲染/烧录按要求留 R5；离线构建/单测通过，未上模拟器 | 低 | 仅弹幕数据保存，无渲染与逐站点实网验证 |
 | VID-018 | 视频下载 | android/app/src/main/java/com/videodl/app/MainViewModel.kt | — | Python parse | 未实现 | 未测试 | 低 | 未接 playlet/private_pick 参数与 UI |
 | VID-024 | 视频下载 | android/app/src/main/java/com/videodl/app/MainViewModel.kt | entry/src/main/ets/pages/Index.ets | Python collection_more | 部分实现 | 历史未验证登录后翻页 | 低 | 有加载逻辑但未回归 |
 | VID-026 | 视频下载 | app/core/links.py | python/bridge.py | Python；yt-dlp；原版 bridge | 模拟器验证通过 | 2026-12-29 正式 HAP 模拟器验证：公开抖音分享链接解析→下载→1080×1920 / 60 fps / 10.05 s / 18.6 MB，FFmpeg 完整解码通过 | 高 | 仅验证公开单视频链接；登录、合集/短剧分集与复杂分享文本待补 |
@@ -73,7 +73,7 @@
 | PAN-011 | 账号与登录 | android/app/src/main/java/com/videodl/app/UcLoginActivity.kt | entry/src/main/ets/services/PanService.ets；entry/src/main/ets/pages/Index.ets | ArkWeb；手动网页凭证 | 部分实现 | 2026-12-29 通过：网盘账号与登录迁入设置页；百度/夸克/123 提供“网页登录 / 手动粘贴凭证”及原库对应帮助，模拟器实测百度弹窗；PikPak 保留应用内网页授权入口；UC/迅雷网页登录入口继续暂缓并隐藏；B 站扫码轮询改为后台 RPC，正式 HAP 点击生成二维码时上游返回网络重试错误，界面保持响应、无冻结/崩溃 | 中 | PikPak 真实授权依赖代理与用户；网页凭证真实提交/刷新与下载需用户授权环境复验；真实 B 站扫码需用户参与；UC/迅雷暂缓 |
 | SYS-013 | 账号与登录 | android/app/src/main/java/com/videodl/app/SecureStore.kt | entry/src/main/ets/services/AssetKeyPolicy.ets；services/PanService.ets | Harmony AssetStore | 部分实现 | 2026-12-29 通过：Go 引擎主密钥使用 AssetStore，`tools/test_asset_key.mjs` 33 条自动断言覆盖已有账号时密钥读取失败/暂时不可访问/密钥缺失/格式异常、旧 account.key 迁移与失败回退、并发冲突、首次安装；覆盖安装后已有账号保持可读且不生成覆盖 | 高 | Python 站点 Cookie 仍由原版运行目录保存；真实用户数据未做破坏性故障注入 |
 | UI-016 | 账号与登录 | android/app/src/main/java/com/videodl/app/QrUi.kt | — | Camera Kit | 未实现 | 未测试 | 低 | 扫码登录替代流程待做 |
-| VID-021 | 账号与登录 | android/app/src/main/java/com/videodl/app/SiteLoginActivity.kt | — | Python login*/cookies* | 未实现 | 未测试 | 高 | 仅 B站扫码部分流程；其他站点导入导出缺失 |
+| VID-021 | 账号与登录 | android/app/src/main/java/com/videodl/app/SiteLoginActivity.kt | entry/src/main/ets/services/SiteLoginService.ets；entry/src/main/ets/pages/Index.ets；python/bridge.py | Python login*/cookies* | 部分实现 | 2026-12-29 R4 第二阶段：通用站点登录：腾讯元宝/Pixiv/抖音入口、登录态读取、有效性检查、重新授权与退出；Cookie 仅沙箱保存；离线构建/单测通过，未上模拟器 | 高 | 未做 Cookie 导入导出界面与实网账号验证 |
 | VID-023 | 账号与登录 | android/app/src/main/java/com/videodl/app/BiliLoginActivity.kt | entry/src/main/ets/pages/Index.ets | Python qr_start/qr_poll/bili_status | 部分实现 | 历史模拟器冒烟：部分流程 | 高 | 完整扫码、过期刷新与持久化待验证 |
 
 ## 下载任务管理
@@ -105,9 +105,9 @@
 | SYS-012 | 文件管理与导出 | android/app/src/main/java/com/videodl/app/MainActivity.kt | entry/src/main/ets/entryability/EntryAbility.ets | Want；UIAbility | 模拟器验证通过 | 历史模拟器验证通过（上一轮记录）：文本链接分享 | 中 | 仅文本；无多文件/流式分享 |
 | SYS-018 | 文件管理与导出 | android/app/src/main/java/com/videodl/app/Cloud.kt | — | Python；Google OAuth | 未实现 | 未测试 | 低 | 无云盘队列/登录；不改变本地下载路线 |
 | UI-004 | 文件管理与导出 | android/app/src/main/java/com/videodl/app/HistoryUi.kt | entry/src/main/ets/pages/Index.ets:historyPage | Python history*/parse* | 部分实现 | 历史模拟器冒烟：列表/搜索/删除 | 中 | 缺分组重命名移动、多选批量、SectionDialog |
-| UI-005 | 文件管理与导出 | android/app/src/main/java/com/videodl/app/HistoryUi.kt | — | Python history*/parse* | 未实现 | 未测试 | 中 | Python 侧接口已有，Harmony UI 未接 |
+| UI-005 | 文件管理与导出 | android/app/src/main/java/com/videodl/app/HistoryUi.kt | entry/src/main/ets/pages/Index.ets；python/bridge.py | Python history*/parse* | 部分实现 | 2026-12-29 R4 第二阶段：历史解析/下载记录新增行内重命名与移动到分组/移出分组，复用现有分组与搜索；离线构建/单测通过，未上模拟器 | 中 | 历史批量多选操作未完成，未做模拟器验证 |
 | VID-006 | 文件管理与导出 | android/app/src/main/java/com/videodl/app/DownloadRepo.kt | entry/src/main/ets/pages/Index.ets | Python；Core File Kit | 模拟器验证通过 | 历史模拟器验证通过（上一轮记录）：封面保存 | 中 | 需显式操作；设置开关未全接 |
-| VID-012 | 文件管理与导出 | android/app/src/main/java/com/videodl/app/PyBridge.kt | — | Python bili_favorites | 未实现 | 未测试 | 中 | 桥接方法未接 UI |
+| VID-012 | 文件管理与导出 | android/app/src/main/java/com/videodl/app/PyBridge.kt | entry/src/main/ets/pages/Index.ets；python/bridge.py | Python bili_favorites | 部分实现 | 2026-12-29 R4 第二阶段：设置页可调用 bili_favorites 并把返回的收藏夹/合集/稍后再看打开到统一合集列表；离线构建/单测通过，未上模拟器 | 中 | 未做收藏/取消收藏及实网账号验证 |
 | VID-017 | 文件管理与导出 | android/app/src/main/java/com/videodl/app/GalleryUi.kt | — | Python gallery_name | 未实现 | 未测试 | 低 | 无图库页面与保存流程 |
 
 ## FFmpeg 与媒体处理
@@ -133,10 +133,10 @@
 
 | ID | 模块 | 原版源码位置 | 鸿蒙实现位置 | 依赖 | 状态 | 测试 | 优先级 | 限制 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| SYS-014 | 设置与个性化 | android/app/src/main/java/com/videodl/app/NetGuard.kt | — | Python；Network Kit | 未实现 | 未测试 | 中 | 无代理配置 |
+| SYS-014 | 设置与个性化 | android/app/src/main/java/com/videodl/app/NetGuard.kt | entry/src/main/ets/pages/Index.ets；entry/src/main/ets/services/PythonBridge.ets；python/bridge.py | Python；Network Kit | 部分实现 | 2026-12-29 R4 第二阶段：新增代理设置界面与持久化；set_proxy 注入 Python Settings.proxy 并同步 Go 网盘引擎设置；离线构建/单测通过，未上模拟器 | 中 | 未进行真实代理链路验证与仅对部分引擎生效说明 |
 | SYS-015 | 设置与个性化 | android/app/src/main/java/com/videodl/app/SettingsUi.kt | — | Network Kit | 未实现 | 未测试 | 低 | 无计费网络限制与电池提示 |
-| SYS-016 | 设置与个性化 | android/app/src/main/java/com/videodl/app/CoreUpdateModel.kt | python/bridge.py | Python core_* | 未实现 | 未测试 | 中 | Python 侧方法未接 UI |
-| SYS-017 | 设置与个性化 | android/app/src/main/java/com/videodl/app/AppUpdate.kt | — | 应用市场；安装包 | 未实现 | 未测试 | 低 | 无更新检查与下载 |
+| SYS-016 | 设置与个性化 | android/app/src/main/java/com/videodl/app/CoreUpdateModel.kt | entry/src/main/ets/pages/Index.ets；python/bridge.py | Python core_* | 部分实现 | 2026-12-29 R4 第二阶段：设置页接入 core_info/core_latest/core_reset 与随包内核重置确认；离线构建/单测通过，未上模拟器 | 中 | 未在模拟器验证真实内核更新下载与重置 |
+| SYS-017 | 设置与个性化 | android/app/src/main/java/com/videodl/app/AppUpdate.kt | entry/src/main/ets/pages/Index.ets；python/bridge.py | 应用市场；安装包 | 部分实现 | 2026-12-29 R4 第二阶段：设置页接入 app_check 与应用版本检查结果展示；版本号与发布页入口；离线构建/单测通过，未上模拟器 | 低 | 未接入应用内直接下载安装及发布页跳转验证 |
 | UI-006 | 设置与个性化 | android/app/src/main/java/com/videodl/app/SettingsUi.kt | entry/src/main/ets/pages/Index.ets:settingsPage | Python set_*；Core File Kit；Go pan-engine | 模拟器验证通过 | 2026-12-29 通过：设置持久化与重启保留（含 256 KB/s 重启恢复）；默认清晰度/仅音频/音频质量实际选档并下载验证；真实系统 DOWNLOAD 目录选择、授权恢复、自动导出、重名去重、手动另存为/打开/分享通过；本轮模拟器 Python 实测 256 KB/s M4A 253.5 KiB/s、1 MB/s M4A 980.8 KiB/s、视频 1003.7 KiB/s；跨引擎完整限速矩阵未完成；2026-12-29 R3：普通设置项由能力清单动态描述（连接数/编码/HDR/字幕/默认清晰度/音频质量/保存目录/限速），正式 UI 覆盖安装后旧值保留 | 高 | 限速分引擎协调已接入（Python 动态 ratelimit + Go 运行时预算），Python+Go/BT/多任务实测待补 |
 | UI-007 | 设置与个性化 | android/app/src/main/java/com/videodl/app/Theme.kt | entry/src/main/ets/utils/Theme.ets；entry/src/main/ets/pages/Index.ets:settingsPage；entry/src/main/ets/entryability/EntryAbility.ets | ArkUI 资源；ApplicationContext | 模拟器验证通过 | 2026-12-28 模拟器验证通过：模拟器安装运行，浅色/深色切换与强杀重启持久化（.build/logs/home-light.png、settings-dark.png、home-dark.png）；含跟随系统选项 | 高 | DeepSeek 蓝主题已适配；完整字号设置尚未实现 |
 | UI-008 | 设置与个性化 | android/app/src/main/java/com/videodl/app/SettingsUi.kt | — | Font Kit；文件选择 | 未实现 | 未测试 | 中 | 无导入字体与字号缩放 |
@@ -148,14 +148,14 @@
 | ID | 模块 | 原版源码位置 | 鸿蒙实现位置 | 依赖 | 状态 | 测试 | 优先级 | 限制 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | SYS-019 | UI 与交互动效 | app/ai_assistant.py | — | Python | 未实现 | 未测试 | 低 | 未接原版 AI 助手入口 |
-| SYS-020 | UI 与交互动效 | android/app/src/main/java/com/videodl/app/CrashLog.kt | — | 文件；网络 | 未实现 | 未测试 | 低 | 无崩溃日志与反馈 UI |
+| SYS-020 | UI 与交互动效 | android/app/src/main/java/com/videodl/app/CrashLog.kt | entry/src/main/ets/pages/Index.ets；python/bridge.py | 文件；网络 | 部分实现 | 2026-12-29 R4 第二阶段：帮助页加载原版提示与反馈入口；本地诊断日志脱敏后经系统文件授权导出；离线构建/单测通过，未上模拟器 | 低 | 公告页与崩溃自动捕获未实现 |
 | UI-002 | UI 与交互动效 | android/app/src/main/java/com/videodl/app/VideoCardUi.kt | entry/src/main/ets/pages/Index.ets:videoCard | ArkUI；PythonBridge | 模拟器验证通过 | 历史模拟器验证通过（上一轮记录）：B站/直链清晰度 | 高 | 缺 DetailsSheet；标签与操作不完整 |
 | UI-009 | UI 与交互动效 | android/app/src/main/java/com/videodl/app/HelpUi.kt | entry/src/main/ets/pages/Index.ets:helpPage | ArkUI | 部分实现 | 未测试 | 低 | 仅静态文本；无 HelpScreen/TourDialog |
 | UI-010 | UI 与交互动效 | android/app/src/main/java/com/videodl/app/DetailsUi.kt | entry/src/main/ets/pages/Index.ets:videoCard | Python collection* | 部分实现 | 历史模拟器冒烟：部分合集/分P | 高 | 无 DetailsSheet/完整选集分页 |
-| UI-011 | UI 与交互动效 | android/app/src/main/java/com/videodl/app/HomeUi.kt | — | ArkUI；Python parse_* | 未实现 | 未测试 | 中 | ResultList/ParseMenu/文件夹移动均缺 |
+| UI-011 | UI 与交互动效 | android/app/src/main/java/com/videodl/app/HomeUi.kt | entry/src/main/ets/pages/Index.ets | ArkUI；Python parse_* | 部分实现 | 2026-12-29 R4 第二阶段：视频记录行内重命名、移动分组及评论/弹幕/元宝登录操作入口；离线构建/单测通过，未上模拟器 | 中 | 未完成批量操作全覆盖与模拟器验证 |
 | UI-012 | UI 与交互动效 | android/app/src/main/java/com/videodl/app/SettingsUi.kt | — | ArkUI | 未实现 | 未测试 | 中 | 更新/通知/电池/Cookie/重命名/剪辑等弹窗均缺 |
 | UI-014 | UI 与交互动效 | android/app/src/main/java/com/videodl/app/Ui.kt | entry/src/main/ets/utils/Theme.ets | ArkUI | 未实现 | 未测试 | 中 | 仅完成主题 token 初版，未逐页视觉对齐 |
 | UI-015 | UI 与交互动效 | android/app/src/main/java/com/videodl/app/MainActivity.kt | entry/src/main/ets/entryability/EntryAbility.ets | ArkUI 窗口能力 | 部分实现 | 未验证 | 中 | 主题已接入；交互适配待测 |
-| UI-017 | UI 与交互动效 | android/app/src/main/java/com/videodl/app/FeedbackNotice.kt | — | 文件/网络 | 未实现 | 未测试 | 低 | 无公告、反馈与崩溃日志 UI |
-| VID-016 | UI 与交互动效 | android/app/src/main/java/com/videodl/app/CommentUi.kt | — | Python comments_fetch | 未实现 | 未测试 | 低 | 无评论查看器与抓取 |
-| VID-025 | UI 与交互动效 | android/app/src/main/java/com/videodl/app/DetailsUi.kt | — | — | 未实现 | 未测试 | 低 | 详情页与输出查看缺失 |
+| UI-017 | UI 与交互动效 | android/app/src/main/java/com/videodl/app/FeedbackNotice.kt | entry/src/main/ets/pages/Index.ets | 文件/网络 | 部分实现 | 2026-12-29 R4 第二阶段：帮助页接入原版帮助提示、QQ/反馈链接与诊断日志导出入口；离线构建/单测通过，未上模拟器 | 低 | 公告页未实现，未做模拟器验证 |
+| VID-016 | UI 与交互动效 | android/app/src/main/java/com/videodl/app/CommentUi.kt | python/bridge.py；entry/src/main/ets/services/ContentService.ets；entry/src/main/ets/pages/Index.ets | Python comments_fetch | 部分实现 | 2026-12-29 R4 第二阶段：comments_fetch/status/cancel 已接入 RPC 队列与进度展示、HTML/Excel/CSV 导出与失效登录提示；离线构建/单测通过，未上模拟器 | 低 | 尚未内置评论阅读器与图片下载实网验证 |
+| VID-025 | UI 与交互动效 | android/app/src/main/java/com/videodl/app/DetailsUi.kt | entry/src/main/ets/pages/Index.ets；entry/src/main/ets/services/ExportService.ets | — | 部分实现 | 2026-12-29 R4 第二阶段：已支持封面另存、字幕文件导出与视频元数据卡片展示；离线构建/单测通过，未上模拟器 | 低 | 缺少完整详情页、字幕在线预览与逐站点实网验证 |

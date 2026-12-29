@@ -85,3 +85,10 @@
 - 构建与模拟器：`tools/build_quiet.sh` 增量构建成功；最终 HAP 67,246,882 bytes，SHA-256 `6bdbd3f3bb3b47d5f568daa3e83b29024c8e61bab7f0af7910eaea75b6f6e1a4`，`upstream.py verify --hap` 通过（zip/HAP `py-288997517540`）。已有 HVD `mt` 启动后覆盖安装 `127.0.0.1:5555`；旧 5 条任务、history.db、settings.json（含 saveDir/限速/字幕/编码等旧值）、downloads 目录及 pan-engine/accounts.dat 均保留；强杀重启后仍保留。正式 UI 实测首页解析 B 站公开视频显示 720P H.264 格式选项，添加下载后显示进度/暂停/取消，取消并删除新增测试记录，回到原 5 条任务；设置页显示原登录账号且无 UC/迅雷/Telegram 入口。Index.ets 由 5,844 行增至 5,910 行；上游业务源码修改 0 行。
 - R2 遗留：`.github/workflows/upstream-check.yml` 因 R2 尚未推送而无实际运行记录；本轮 GitHub 网络不可用，无法推送或手动触发。`upstream.py` status/latest/check/verify/sync --dry-run 已按离线/只读路径验证，未更新上游业务版本。
 - R4 候选：`python3 tools/r4_plan.py` 从权威功能清单生成 `docs/R4_PLAN.md`（63 项未完成/未完整验证功能，分 6 类）。
+
+## R4/8 第二阶段增量（业务功能集中移植，2026-12-29）
+- 代码：`python/bridge.py` 扩展受控白名单与 RPC 顶层调用，接入 `logins_check/login_test/cookies_* /site_cookies_save/bili_favorites/core_info/core_latest/core_reset/app_check/help_json/comments_*/danmaku_prepare` 及后台评论线程与取消状态；新增 `set_proxy` 将代理同步到 Python `Settings.proxy`。`tools/host_compat.py` 同步签名契约并重新生成 `services/Capabilities.ets` 与 `docs/API_INVENTORY.md`（60 个 Python 方法、55 个 Go 方法，`--check` 通过）。上游业务源码修改 0 行。
+- 新增 `services/SiteLoginService.ets`（腾讯元宝/Pixiv/抖音登录元数据、域名白名单、Cookie 头合并）与 `services/ContentService.ets`（评论抓取选项/结果文件/进度解析）；`LoginService` 增加通用主题回调；`Index.ets` 接入站点登录/状态/检查/退出、视频卡片评论与弹幕入口、评论抓取进度/取消/导出、历史行内重命名与移动分组、代理设置、内核检查/重置、应用更新检查、帮助/反馈与脱敏日志导出，全部复用现有 Bridge、下载、导出、设置和能力清单。
+- 验证：`tools/build_quiet.sh` 成功（未签名 ARM64 HAP 67,476,988 bytes）；`test_contracts.py` 8、`test_bridge.py` 21、`test_compat.mjs` 165 assertions、`test_store.mjs` 54 assertions、`host_compat.py --check`、`upstream.py verify`、`check_parity.py`、`update_progress.py --check` 通过。功能统计：计划内 56.7%，全量 55.4%，完整验证 32.3%（部分实现 41、未实现 21、已实现未测试 1、模拟器验证通过 30）。
+- 设备：本轮成功启动现有 HVD `mt`（`127.0.0.1:5555`），未签名 HAP 覆盖安装成功、应用启动正常（`[startup] python_ready_ms≈1700，pan_ready ok=1`），设置页加载并显示原有 123 云盘已保存账号；本轮新增设置卡片随页面构建但未逐项滚动/交互验证。未执行真实站点授权/评论/弹幕/代理/内核更新与全局限速矩阵实测。无项目专用签名材料，仅输出未签名 HAP（不可直接真机安装）；桌面交付目录保留同名 unsigned 包与 SHA256。
+- 已知缺口：腾讯元宝/视频号、Pixiv 私密内容、评论/弹幕真实站点与下载未验证；图库批量保存、小说/短剧、评论原生阅读器、历史多选批量、仅 Wi-Fi/流量节省、字号/昵称头像、公告、完整应用内更新与 Telegram 未完成。

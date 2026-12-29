@@ -947,11 +947,8 @@ struct Index {
     }
     const chosen = (info.options ?? [])[optIndex];
     if (this.dataSaver && !this.networkIsWifi) {
-      const kind = chosen?.kind ?? '';
-      if (kind === 'video' || kind === '' || kind === 'gallery+live') {
-        this.status = '省流量模式：当前网络下视频等待 Wi-Fi；可切换音频或图文档位，或连接 Wi-Fi 后下载';
-        return;
-      }
+      this.status = '省流量模式：当前网络下所有下载等待 Wi-Fi，连接 Wi-Fi 后自动继续';
+      return;
     }
     this.files = [];
     this.subtitleFiles = [];
@@ -4447,11 +4444,12 @@ struct Index {
           .fontColor($r('app.color.ds_primary_text'))
           .width('100%')
       }
-      Row({ space: 6 }) {
+      Flex({ direction: FlexDirection.Row, wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
         if (ContentService.commentsSupported(info.url ?? '')) {
           Button((info.comment_count ?? 0) > 0 ? '评论 ' + (info.comment_count ?? 0).toString() : '评论')
-            .height(30)
+            .height(36)
             .fontSize(11)
+            .margin({ right: 6, bottom: 6 })
             .backgroundColor($r('app.color.ds_chip_bg'))
             .fontColor($r('app.color.ds_text_secondary'))
             .onClick(() => {
@@ -4460,8 +4458,9 @@ struct Index {
         }
         if (info.danmaku === true) {
           Button(this.danmakuBusy ? '弹幕获取中…' : '保存弹幕')
-            .height(30)
+            .height(36)
             .fontSize(11)
+            .margin({ right: 6, bottom: 6 })
             .backgroundColor($r('app.color.ds_chip_bg'))
             .fontColor($r('app.color.ds_text_secondary'))
             .enabled(!this.danmakuBusy)
@@ -4471,8 +4470,9 @@ struct Index {
         }
         if (this.looksWeixin(info)) {
           Button(this.siteAccount('tencent.com') !== null ? '元宝已登录' : '元宝登录')
-            .height(30)
+            .height(36)
             .fontSize(11)
+            .margin({ right: 6, bottom: 6 })
             .backgroundColor($r('app.color.ds_selected_bg'))
             .fontColor($r('app.color.ds_primary_text'))
             .onClick(() => {
@@ -4482,11 +4482,12 @@ struct Index {
       }
       .width('100%')
       if (info.collection || (info.thumbnail ?? '').length > 0 || (info.vd_gallery?.length ?? 0) > 0) {
-        Row({ space: 8 }) {
+        Flex({ direction: FlexDirection.Row, wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
           if ((info.thumbnail ?? '').length > 0) {
             Button('保存封面')
-              .height(32)
+              .height(36)
               .fontSize(12)
+              .margin({ right: 8, bottom: 6 })
               .backgroundColor($r('app.color.ds_chip_bg'))
               .fontColor($r('app.color.ds_text_secondary'))
               .onClick(() => {
@@ -4495,8 +4496,9 @@ struct Index {
           }
           if (info.collection) {
             Button('选集：' + this.collectionSummary(info))
-              .height(32)
+              .height(36)
               .fontSize(12)
+              .margin({ right: 8, bottom: 6 })
               .backgroundColor($r('app.color.ds_selected_bg'))
               .fontColor($r('app.color.ds_primary_text'))
               .onClick(() => {
@@ -4505,8 +4507,9 @@ struct Index {
           }
           if ((info.vd_gallery?.length ?? 0) > 0) {
             Button(this.galleryPickLabel(cardIndex))
-              .height(32)
+              .height(36)
               .fontSize(12)
+              .margin({ right: 8, bottom: 6 })
               .backgroundColor($r('app.color.ds_selected_bg'))
               .fontColor($r('app.color.ds_primary_text'))
               .onClick(() => {
@@ -5975,12 +5978,13 @@ struct Index {
         .fontSize(11)
         .fontColor($r('app.color.ds_text_muted'))
         .width('100%')
-      Row({ space: 8 }) {
+      Flex({ direction: FlexDirection.Row, wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
         if (Capabilities.taskActionAllowed('python',
           this.allPausedLabel() === '全部继续' ? 'resume' : 'pause')) {
           Button(this.allPausedLabel())
-            .height(36)
+            .height(40)
             .fontSize(12)
+            .margin({ right: 8, bottom: 6 })
             .backgroundColor($r('app.color.ds_selected_bg'))
             .fontColor($r('app.color.ds_primary_text'))
             .onClick(() => {
@@ -5992,8 +5996,9 @@ struct Index {
             })
         }
         Button('清理已完成/失败/取消记录')
-          .height(36)
+          .height(40)
           .fontSize(12)
+          .margin({ right: 8, bottom: 6 })
           .backgroundColor($r('app.color.ds_chip_bg'))
           .fontColor($r('app.color.ds_text_secondary'))
           .onClick(() => {
@@ -6011,8 +6016,11 @@ struct Index {
             .fontColor($r('app.color.ds_text_primary'))
             .layoutWeight(1)
             .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
           Text(t.status)
             .fontSize(11)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
             .fontColor(t.state === DownloadTaskState.Failed ? $r('app.color.ds_error_text') :
               (t.state === DownloadTaskState.Completed ? $r('app.color.ds_success') :
                 $r('app.color.ds_primary_text')))
@@ -6022,6 +6030,7 @@ struct Index {
           Progress({ value: t.progress, total: 100, type: ProgressType.Linear })
             .width('100%')
             .color($r('app.color.ds_primary'))
+            .accessibilityText(t.title + ' 下载进度 ' + Math.round(t.progress).toString() + '%')
           Text(t.downloadedBytes > 0 ?
             (t.downloadedBytes / 1048576).toFixed(1) + ' MB' +
               (t.totalBytes > 0 ? ' / ' + (t.totalBytes / 1048576).toFixed(1) + ' MB' : '') :
@@ -6047,12 +6056,13 @@ struct Index {
           .fontSize(11)
           .fontColor($r('app.color.ds_text_muted'))
           .width('100%')
-        Row({ space: 8 }) {
+        Flex({ direction: FlexDirection.Row, wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
           if (t.id === this.activeTaskId && this.busy) {
             if (Capabilities.taskActionAllowed('python', 'pause')) {
               Button('暂停')
-                .height(32)
+                .height(36)
                 .fontSize(11)
+                .margin({ right: 8, bottom: 6 })
                 .backgroundColor($r('app.color.ds_selected_bg'))
                 .fontColor($r('app.color.ds_primary_text'))
                 .onClick(() => {
@@ -6061,8 +6071,9 @@ struct Index {
             }
             if (Capabilities.taskActionAllowed('python', 'cancel')) {
               Button('取消')
-                .height(32)
+                .height(36)
                 .fontSize(11)
+                .margin({ right: 8, bottom: 6 })
                 .backgroundColor($r('app.color.ds_error_form'))
                 .onClick(() => {
                   this.cancelTask();
@@ -6071,8 +6082,9 @@ struct Index {
           } else if (t.state === DownloadTaskState.Queued &&
             Capabilities.taskActionAllowed('python', 'cancelQueued')) {
             Button('取消排队')
-              .height(32)
+              .height(36)
               .fontSize(11)
+              .margin({ right: 8, bottom: 6 })
               .backgroundColor($r('app.color.ds_error_form'))
               .onClick(() => {
                 this.cancelQueuedTask(t);
@@ -6083,8 +6095,9 @@ struct Index {
               t.state === DownloadTaskState.Paused ? 'resume' : 'retry') &&
             (t.sourceUrl.length > 0 || t.parseKey.length > 0)) {
             Button(t.state === DownloadTaskState.Paused ? '继续' : '重试')
-              .height(32)
+              .height(36)
               .fontSize(11)
+              .margin({ right: 8, bottom: 6 })
               .backgroundColor($r('app.color.ds_button'))
               .fontColor($r('app.color.ds_on_primary'))
               .onClick(() => {
@@ -6093,16 +6106,18 @@ struct Index {
           }
           if (t.path.length > 0) {
             Button('打开')
-              .height(32)
+              .height(36)
               .fontSize(11)
+              .margin({ right: 8, bottom: 6 })
               .backgroundColor($r('app.color.ds_button'))
               .fontColor($r('app.color.ds_on_primary'))
               .onClick(() => {
                 this.playFile(t.path, t.title);
               })
             Button('分享')
-              .height(32)
+              .height(36)
               .fontSize(11)
+              .margin({ right: 8, bottom: 6 })
               .backgroundColor($r('app.color.ds_selected_bg'))
               .fontColor($r('app.color.ds_primary_text'))
               .onClick(() => {
@@ -6110,8 +6125,9 @@ struct Index {
                 this.shareFile(target.indexOf('file://') === 0 ? t.path : target, t.title, t.contentType);
               })
             Button('导出 / 另存为')
-              .height(32)
+              .height(36)
               .fontSize(11)
+              .margin({ right: 8, bottom: 6 })
               .backgroundColor($r('app.color.ds_selected_bg'))
               .fontColor($r('app.color.ds_primary_text'))
               .onClick(() => {
@@ -6119,8 +6135,9 @@ struct Index {
               })
           }
           Button('删除记录（保留文件）')
-            .height(32)
+            .height(36)
             .fontSize(11)
+            .margin({ right: 8, bottom: 6 })
             .backgroundColor($r('app.color.ds_error_bg_soft'))
             .fontColor($r('app.color.ds_error_text'))
             .onClick(() => {
@@ -6409,6 +6426,7 @@ struct Index {
               .fontColor($r('app.color.ds_text_muted'))
           }
           .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
           Toggle({ type: ToggleType.Switch, isOn: this.showHdr })
           .selectedColor($r('app.color.ds_primary'))
           .switchPointColor($r('app.color.ds_on_primary'))
@@ -6433,6 +6451,7 @@ struct Index {
               .fontColor($r('app.color.ds_text_muted'))
           }
           .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
           Toggle({ type: ToggleType.Switch, isOn: this.wantSubs })
           .selectedColor($r('app.color.ds_primary'))
           .switchPointColor($r('app.color.ds_on_primary'))
@@ -6479,6 +6498,7 @@ struct Index {
               .fontColor($r('app.color.ds_text_muted'))
           }
           .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
           Toggle({ type: ToggleType.Switch, isOn: this.audioOnly })
           .selectedColor($r('app.color.ds_primary'))
           .switchPointColor($r('app.color.ds_on_primary'))
@@ -6610,11 +6630,12 @@ struct Index {
             Text('仅 Wi-Fi 下载')
               .fontSize(13)
               .fontColor($r('app.color.ds_text_primary'))
-            Text('移动网络或无法确认网络时暂停当前下载与队列，连接 Wi-Fi 后自动继续。')
+            Text('移动网络或无法确认网络时暂停新下载与网盘批量队列，连接 Wi-Fi 后自动继续。')
               .fontSize(11)
               .fontColor($r('app.color.ds_text_muted'))
           }
           .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
           Toggle({ type: ToggleType.Switch, isOn: this.wifiOnly })
             .selectedColor($r('app.color.ds_primary'))
             .switchPointColor($r('app.color.ds_on_primary'))
@@ -6628,11 +6649,12 @@ struct Index {
             Text('省流量模式')
               .fontSize(13)
               .fontColor($r('app.color.ds_text_primary'))
-            Text('移动网络下仅开始音频/图文下载，视频任务等待 Wi-Fi；同时遵守仅 Wi-Fi 暂停策略。')
+            Text('比仅 Wi-Fi 更严格：非 Wi-Fi 网络下所有新下载与网盘批量队列都等待 Wi-Fi，连接后自动继续。')
               .fontSize(11)
               .fontColor($r('app.color.ds_text_muted'))
           }
           .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
           Toggle({ type: ToggleType.Switch, isOn: this.dataSaver })
             .selectedColor($r('app.color.ds_primary'))
             .switchPointColor($r('app.color.ds_on_primary'))
@@ -6878,7 +6900,7 @@ struct Index {
       .borderRadius(12)
       .backgroundColor($r('app.color.ds_card_bg'))
 
-      Text('原版的封面保存、弹幕版、字号、仅 Wi-Fi 下载、流量节省提示、昵称头像与 Telegram 等设置仍在继续移植。')
+      Text('原版的导入字体、独立侧栏字号、电池优化提示、昵称头像与 Telegram 等设置仍在继续移植。')
         .fontSize(11)
         .fontColor($r('app.color.ds_text_muted'))
         .width('100%')
@@ -6928,11 +6950,11 @@ struct Index {
           .fontSize(13)
           .fontColor($r('app.color.ds_text_secondary'))
           .width('100%')
-        Text('已支持：链接解析、多清晰度选择、后台下载与通知、队列全部暂停/继续、暂停续传、音视频无损合流、默认清晰度/仅音频/默认音频质量、多链接批量解析、合集多选批量入队、自定义保存目录、已完成文件打开与分享、任务记录、历史记录、设置与剪贴板解析。')
+        Text('已支持：链接解析、多清晰度选择、后台下载与通知、队列全部暂停/继续、暂停续传、音视频无损合流、默认清晰度/仅音频/默认音频质量、多链接批量解析、合集多选批量入队、图集预览与选图、自定义保存目录、已完成文件打开与分享、任务记录、历史记录、仅 Wi-Fi/省流量模式、四档字号、OLED 纯黑主题、设置与剪贴板解析。')
           .fontSize(13)
           .fontColor($r('app.color.ds_text_secondary'))
           .width('100%')
-        Text('说明：视频解析下载与网盘、磁力、种子下载均在应用内完成。仍在继续完善：Telegram 登录与文件浏览、本地字号、仅 Wi-Fi 下载、部分高级媒体处理与组件更新。')
+        Text('说明：视频解析下载与网盘、磁力、种子下载均在应用内完成。仍在继续完善：导入自定义字体、Telegram 登录与文件浏览、部分高级媒体处理、组件更新与更多真机体验验证。')
           .fontSize(13)
           .fontColor($r('app.color.ds_text_secondary'))
           .width('100%')
@@ -7144,6 +7166,8 @@ struct Index {
                     .objectFit(ImageFit.Cover)
                     .borderRadius(8)
                     .backgroundColor($r('app.color.ds_chip_bg'))
+                    .accessibilityText('第 ' + (index + 1).toString() + ' 张图片' +
+                      (this.galleryPicked.indexOf(index) >= 0 ? '，已选择' : '，未选择'))
                   Column({ space: 3 }) {
                     Text('第 ' + (index + 1).toString() + ' 张' + (item.live ? ' · 实况' : ''))
                       .fontSize(13)

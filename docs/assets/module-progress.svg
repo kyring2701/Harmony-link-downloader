@@ -104,9 +104,9 @@
 <text x="52" y="849" font-size="18" fill="#0F172A" font-weight="600" text-anchor="start">UI 与交互动效</text>
 <text x="52" y="868" font-size="11" fill="#94A3B8" font-weight="400" text-anchor="start">UI &amp; motion</text>
 <rect x="300" y="831" width="540" height="18" rx="9" fill="#E3EAFF"/>
-<rect x="300" y="831" width="225.2" height="18" rx="9" fill="url(#modbar)"/>
-<text x="850" y="850" font-size="20" fill="#4D6BFE" font-weight="700" text-anchor="start">41.7%</text>
-<text x="942" y="845" font-size="13" fill="#334155" font-weight="500" text-anchor="start">实现 1 · 部分 8 · 未实现 3</text>
+<rect x="300" y="831" width="247.3" height="18" rx="9" fill="url(#modbar)"/>
+<text x="850" y="850" font-size="20" fill="#4D6BFE" font-weight="700" text-anchor="start">45.8%</text>
+<text x="942" y="845" font-size="13" fill="#334155" font-weight="500" text-anchor="start">实现 1 · 部分 9 · 未实现 2</text>
 <text x="942" y="864" font-size="12" fill="#64748B" font-weight="400" text-anchor="start">模拟器 完整1 · 部分2 · 未验9</text>
 <line x1="52" y1="882" x2="1228" y2="882" stroke="#E6ECFF"/>
 <text x="52" y="919" font-size="12" fill="#64748B" font-weight="400" text-anchor="start">计划内 89 项（不含 4 项暂缓）· 真实证据分级统计，模拟器通过 ≠ 真机通过</text>

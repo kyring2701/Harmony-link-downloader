@@ -4,6 +4,8 @@
 Authority: docs/porting_status.json
 Generated:
   - docs/PARITY.md
+  - docs/FEATURES.md
+  - docs/assets/porting-progress-compact.svg
   - docs/assets/porting-progress.svg
   - docs/assets/module-progress.svg
   - README.md blocks between STATS / FEATURES markers
@@ -25,6 +27,8 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "docs/porting_status.json"
 README = ROOT / "README.md"
 PARITY = ROOT / "docs/PARITY.md"
+FEATURES = ROOT / "docs/FEATURES.md"
+COMPACT_SVG = ROOT / "docs/assets/porting-progress-compact.svg"
 PORTING_SVG = ROOT / "docs/assets/porting-progress.svg"
 MODULE_SVG = ROOT / "docs/assets/module-progress.svg"
 
@@ -154,6 +158,8 @@ def md_cell(value) -> str:
 
 def status_for_parity(f: dict) -> str:
     if f["implementation"] == "complete":
+        if f["device"] == "verified":
+            return "真机验证通过"
         return "模拟器验证通过" if f["simulator"] == "verified" else "已实现未测试"
     if f["implementation"] == "partial":
         return "部分实现"
@@ -168,6 +174,7 @@ def render_parity(data: dict) -> str:
         "> 状态含义：未实现 / 部分实现 / 已实现未测试 / 模拟器验证通过 / 真机验证通过 / 平台限制 / 外部环境阻塞。",
         "> 实现状态与验证状态分开记账：部分实现即使有局部模拟器验证，仍记为“部分实现”；“已实现未测试”表示代码已完成但缺少端到端证据；“模拟器验证通过”仅代表模拟器，不等同于真机。",
         "> 每个模块对应的原始符号、桥接方法、设置键、Go 方法清单由 `tools/check_parity.py --extract` 提取到 `docs/parity_inventory.json`，请按需读取。",
+        f"> 真机测试总览：{device_summary(data)}",
         "> 表字段：唯一功能ID | 所属模块 | 原版源码位置 | 鸿蒙实现位置 | 依赖模块 | 实现状态 | 测试证据 | 优先级 | 已知限制。",
         "",
     ]
@@ -198,25 +205,58 @@ def render_parity(data: dict) -> str:
     return "\n".join(out).rstrip() + "\n"
 
 
+def device_summary(data: dict) -> str:
+    report = data.get("device_test_summary")
+    if not report:
+        return "暂无真机测试总览。"
+    return f"{report['date']} · {report['source']}：{report['result']}。{report['scope']}"
+
+
 def render_readme_stats(data: dict, s: dict) -> str:
     return "\n".join([
-        "| 指标 | 当前值 | 计算口径 |",
-        "| --- | ---: | --- |",
-        f"| 计划实现进度 | **{fmt_pct(s['plan_pct'])}** | 计划内 {s['plan_n']} 项加权分 {fmt_score(s['plan_score'])} / {s['plan_n']}；已排除 {s['deferred']} 项主动暂缓（完整=1、部分=0.5、未实现=0） |",
-        f"| 原版全功能覆盖率 | **{fmt_pct(s['full_pct'])}** | 全部 {s['total']} 项加权分 {fmt_score(s['full_score'])} / {s['total']}；暂缓项按实际代码完成度计入分子，不虚增 |",
-        f"| 实际验证通过率 | **{fmt_pct(s['verify_pct'])}** | {s['verified']} / {s['total']}；只有模拟器或真机端到端完整验证计入分子，部分验证与未验证不计入 |",
-        f"| 模拟器完整验证 | **{s['sim']['verified']} 项** | 另有 {s['sim']['partial']} 项部分验证、{s['sim']['unverified']} 项未验证（按功能数） |",
-        f"| 真机完整验证 | **{s['dev']['verified']} 项** | 尚未进行真机签名安装与验收；模拟器通过不代表真机通过 |",
+        f"![当前计划实现进度 {fmt_pct(s['plan_pct'])}](docs/assets/porting-progress-compact.svg)",
         "",
-        f"**实现状态分布**：🟢 已实现 **{s['impl']['complete']}** 项 · 🟡 部分实现 **{s['impl']['partial']}** 项 · 🔴 未实现 **{s['impl']['none']}** 项 · ⏸️ 主动暂缓 **{s['deferred']}** 项 · 存在外部/账号条件阻塞 **{s['blocked']}** 项。",
+        "| 完整实现 | 部分实现 | 待实现 |",
+        "| :---: | :---: | :---: |",
+        f"| **{s['impl']['complete']}** | **{s['impl']['partial']}** | **{s['impl']['none']}** |",
         "",
-        "> 口径说明：功能覆盖率按原版能力清单等权计分，不等同于工程工时完成率；状态与证据来自 `docs/porting_status.json`，运行 `python3 tools/update_progress.py` 生成。[完整对照与验证证据](docs/PARITY.md)",
+        f"原版共 {s['total']} 项，覆盖率 {fmt_pct(s['full_pct'])}；模拟器完整验证 {s['sim']['verified']} 项，真机逐项证据 {s['dev']['verified']} 项。暂缓 {s['deferred']} 项包含在总数中。",
+        "",
+        f"> {device_summary(data)}",
+        "",
+        f"进度按计划内 {s['plan_n']} 项加权计算（完整=1、部分=0.5、未实现=0），并非工时完成率。",
+    ])
+
+
+def render_compact_svg(data: dict, s: dict) -> str:
+    percent = s["plan_pct"]
+    return "\n".join([
+        '<svg xmlns="http://www.w3.org/2000/svg" width="780" height="144" viewBox="0 0 780 144" role="img" aria-labelledby="title">',
+        f'<title id="title">HarmonyOS Porting Progress {fmt_pct(percent)}</title>',
+        '<rect width="780" height="144" rx="20" fill="#F0F3FF"/>',
+        '<g font-family="Arial, sans-serif">',
+        svg_text(30, 39, "HarmonyOS Porting Progress", 20, "#26334D", "600"),
+        svg_text(750, 49, fmt_pct(percent), 34, "#4D6BFE", "700", "end"),
+        '<rect x="30" y="68" width="720" height="14" rx="7" fill="#DCE3FA"/>',
+        f'<rect x="30" y="68" width="{720 * percent / 100:.2f}" height="14" rx="7" fill="#4D6BFE"/>',
+        svg_text(30, 113, f"{fmt_score(s['plan_score'])} / {s['plan_n']} weighted features", 16, "#52617D"),
+        svg_text(750, 113, f"Updated {data.get('updated', '')}", 15, "#52617D", "400", "end"),
+        '</g></svg>',
+        "",
     ])
 
 
 def render_readme_features(data: dict) -> str:
+    return "[完整功能清单](docs/FEATURES.md) · [逐项验证与源码对照](docs/PARITY.md) · [模块进度图](docs/assets/module-progress.svg)"
+
+
+def render_full_features(data: dict) -> str:
     out = [
-        "下表覆盖全部约 90 项以上原版能力（当前 93 项，含本轮依上游源码补录的抖音与微信视频号两条），按 12 个模块分组。",
+        "# 完整功能适配清单",
+        "",
+        f"> {device_summary(data)}",
+        "",
+        f"下表覆盖原版 {len(data['features'])} 项能力，按 {len(data['modules'])} 个模块分组。",
         "“实现”与“模拟器验证 / 真机验证”分开标注；“暂缓”项仍保留在清单中，但不计入计划实现进度。",
         "",
     ]
@@ -241,7 +281,7 @@ def render_readme_features(data: dict) -> str:
             ]
             out.append("| " + " | ".join(md_cell(c) for c in cells) + " |")
         out.append("")
-    out.append("> 每项功能的完整测试证据、原版/鸿蒙源码位置、依赖与优先级见自动生成的 [docs/PARITY.md](docs/PARITY.md)。")
+    out.append("> 每项功能的完整测试证据、原版/鸿蒙源码位置、依赖与优先级见自动生成的 [PARITY.md](PARITY.md)。")
     return "\n".join(out)
 
 
@@ -413,6 +453,8 @@ def build_outputs(data: dict) -> dict[Path, str]:
     s = stats_for(data)
     return {
         PARITY: render_parity(data),
+        FEATURES: render_full_features(data).rstrip() + "\n",
+        COMPACT_SVG: render_compact_svg(data, s),
         PORTING_SVG: render_porting_svg(data, s),
         MODULE_SVG: render_module_svg(data, s),
         README: render_readme(data, s),

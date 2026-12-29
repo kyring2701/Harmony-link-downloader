@@ -1,6 +1,9 @@
 # STATE — 2026-12-29（基线 7f80bbd：FFmpeg 原生正式集成 + 媒体处理 + 全局限速/下载验收）
 
-> **2026-12-29 发布整理轮（仅文档、工具与 README；业务源码修改 0 行）**：当前业务基线为 `91617b0`。新增权威进度数据 `docs/porting_status.json`（93 条：原 91 条 + 上游已有但旧表遗漏的抖音 `VID-026`、微信视频号 `VID-027`）与生成脚本 `tools/update_progress.py`，统一生成 `docs/PARITY.md`、`docs/assets/porting-progress.svg`、`docs/assets/module-progress.svg` 以及 README 的看板/完整功能表；`--check` 校验生成物一致性，`tools/check_parity.py` 通过 93 行。当前功能数口径：完整实现 31 / 部分实现 27 / 未实现 35（含主动暂缓 4 项），计划实现进度 48.9%（43.5/89），原版全功能覆盖率 47.8%（44.5/93），实际验证通过率 32.3%（30/93，仅模拟器完整端到端验证计入，真机完整验证 0 项）。HAP 沿用 `91617b0` 构建产物 `entry/build/default/outputs/default/entry-default-unsigned.hap`：67,051,183 bytes，SHA-256 `517439464c10f748d22d35f4fd934204860718c58154009895f53417ab80b662`；已覆盖安装 `127.0.0.1:5555`，进程启动成功，沙箱设置/历史/任务/账号数据目录保留。发布说明与下载见 README 第 4 节；未新增设备功能验证，不改变本文下方既有证据结论。
+> 2026-12-29，项目维护者反馈已完成真机测试，本次测试范围内结果与模拟器一致。尚未提供逐项用例、机型及日志，因此逐项真机验证数量仍按已有证据统计。
+
+
+> **2026-12-29 发布整理轮（仅文档、工具与 README；业务源码修改 0 行）**：当前业务基线为 `91617b0`。新增权威进度数据 `docs/porting_status.json`（93 条：原 91 条 + 上游已有但旧表遗漏的抖音 `VID-026`、微信视频号 `VID-027`）与生成脚本 `tools/update_progress.py`，统一生成 `docs/PARITY.md`、`docs/assets/porting-progress.svg`、`docs/assets/module-progress.svg` 以及 README 的看板/完整功能表；`--check` 校验生成物一致性，`tools/check_parity.py` 通过 93 行。当前功能数口径：完整实现 31 / 部分实现 27 / 未实现 35（含主动暂缓 4 项），计划实现进度 48.9%（43.5/89），原版全功能覆盖率 47.8%（44.5/93），实际验证通过率 32.3%（30/93，仅模拟器完整端到端验证计入，真机完整验证 0 项）。HAP 沿用 `91617b0` 构建产物 `entry/build/default/outputs/default/entry-default-unsigned.hap`：67,051,183 bytes，SHA-256 `517439464c10f748d22d35f4fd934204860718c58154009895f53417ab80b662`；已覆盖安装 `127.0.0.1:5555`，进程启动成功，沙箱设置/历史/任务/账号数据目录保留。发布说明与下载见 README 的安装与使用；未新增设备功能验证，不改变本文下方既有证据结论。
 
 ## 本轮结果（基线 7f80bbd）
 - **进程内 FFmpeg 正式集成（模拟器 L1–L6 分项验证）**：FFmpeg 7.1.1（LGPL-2.1-or-later，无 GPL/nonfree）+ LAME 3.100（LGPL-2.0-or-later，仅 libmp3lame）由 `tools/ohos_ffmpeg/build.sh` 用 OHOS NDK clang 交叉编译，静态链接为 `entry/src/main/cpp/libs/arm64-v8a/libffmpegcore.so`（约 3.3 MB），经 `ffmpegwrap_napi.cpp` / `MediaService.ets` 接入 `DownloadService`；不依赖外部可执行文件、不默认转码。
@@ -55,7 +58,7 @@
 - 自动测试：`tools/test_bridge.py` 21 checks；`tools/test_speed_limit.py` 通过（限速注入/直通禁用/连接恢复/全局同步）；`tools/test_link_extract.py` 20 cases（含真实 B站分享文本/纯 URL/中文标点/Unicode 空白/多链接/重复/长查询）；`tools/test_store.mjs` 54 assertions；`tools/test_asset_key.mjs` 33 assertions；Go `TestNativeEventPipe` 8 tests PASS；`tools/check_parity.py` 91 rows/6 groups 通过；`tools/build_quiet.sh` 通过。
 
 ## 仍未完成/阻塞（需用户或外部条件）
-1. 真机验收（签名、锁屏/进程回收后台、网络切换、功耗、通知可视化）。
+1. 真机专项回归（锁屏/进程回收后台、网络切换、功耗、通知可视化）；维护者已确认本次真机测试与模拟器一致，逐项证据待补。
 2. 百度/夸克/123 真实账号刷新、扫码复验、提取码、目录浏览、真实网盘下载与重启恢复：已有账号可显示，但缺少用户指定的合法测试链接/需要用户参与扫码；本轮未做云端写操作。
 3. PikPak 真实授权（需代理与用户登录）、Mega 公开链接回归（本轮无新测试链接；上一轮模拟器通过）；UC/迅雷按用户要求暂缓，不测试。
 4. 原版未移植高级能力（完整转码/剪辑、视频嗅探、字幕全面支持等）不在本轮范围。

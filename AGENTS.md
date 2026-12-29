@@ -12,7 +12,7 @@ HarmonyOS NEXT 原生移植（ArkUI/ArkTS + C++ NAPI），目标是完整对齐�
 
 ## 进度数据与 README（单源）
 - 功能状态、计划范围、阻塞与验证证据只维护 `docs/porting_status.json`；禁止手改 `docs/PARITY.md`、`README.md` 的 `STATS`/`FEATURES` 生成区块与 `docs/assets/*.svg`。
-- 修改后运行 `python3 tools/update_progress.py` 重新生成，并运行 `python3 tools/update_progress.py --check` 与 `python3 tools/check_parity.py`。实现状态与验证状态分开记账，部分验证不计入实际验证通过率分子；公式与状态枚举以 JSON 内 `formulas`/`status_legend` 为准。
+- 详细功能表自动生成到 `docs/FEATURES.md`，README 仅保留概要和进度；详细历史保存在 `docs/PROJECT_DETAILS.md`。修改后运行 `python3 tools/update_progress.py` 重新生成，并运行 `python3 tools/update_progress.py --check` 与 `python3 tools/check_parity.py`。实现状态与验证状态分开记账，部分验证不计入实际验证通过率分子；公式与状态枚举以 JSON 内 `formulas`/`status_legend` 为准。
 - README 修改必须保留 `<!-- STATS:START -->`、`<!-- STATS:END -->`、`<!-- FEATURES:START -->`、`<!-- FEATURES:END -->` 四个标记且各仅一个；发布资产不得提交 HAP 到 Git，只在 GitHub Release 上传并附校验和。
 
 ## 硬约束

@@ -26,7 +26,7 @@
 - **Go 网盘引擎已进程内接入（历史失败路线勿重复）**：Go 1.27.5 装在 `.build/toolchains/go-1.27.5`。已验证可用路线是原版 Go `pan-engine` 经 `ohos_export.go` + `libpanbridge.so` / `libpanengine.so` 在应用进程内加载，由 `PanService` 驱动，不改上游业务算法；百度公开文件下载、Mega 公共链接、123 解析/列表等已在模拟器形成证据（123 实际下载受配额错误 5113 阻塞）。历史失败路线仍记录如下，供避免重复踩坑：① 直接对默认探测库 `dlopen` 曾因 musl `initial-exec TLS` 报 `Error relocating ...: initial-exec TLS resolves to dynamic definition`；② 纯 Go 静态 ELF 可由 `hdc shell` 运行，但应用沙箱 `fork()+execve()` 返回 `EXECVE_ERR 13 Permission denied`；③ 早先 `-buildmode=c-archive` 仅产出空归档。不要用外部可执行文件替代现有进程内方案；接口与历史细节见 `docs/CONTRACTS.md` §7 与 `docs/STATE.md`。
 - **`build_quiet.sh` 退出码 bug（已修）**：原 `if cmd; then ... fi; rc=$?` 在失败分支后 `$?` 为 0，导致构建失败仍返回 0；已改为 `else rc=$?; fi`，实测失败返回 1。
 - **用户未跟踪文件**：`移植复盘.txt` 属于用户，保留不动；`dist/` 是 gitignored 的旧本地产物（不含本轮新构建），不要当作最新 HAP 交付。
-- **真机安装需签名**：当前构建为 unsigned 模拟器开发包；签名、真机回归、后台长时/锁屏等留待 P5 真机验收。
+- **真机安装需签名**：当前构建为 unsigned 模拟器开发包；维护者已确认本次真机测试与模拟器一致；后台长时/锁屏及逐项证据待补。
 
 ## 2026-12-28 本轮补充（真实原因与处理）
 - **分享文本无法解析（真实用户反馈，已修）**：手动输入、应用内粘贴按钮、历史重解析、失败重试入口此前把整段分享文案（标题+链接+尾随空白/标点）直接传给 `bridge.parse`/上游 `android_bridge.parse`，而 yt-dlp/`app.core` 只接受 URL，故报错；系统分享旧正则还会把紧贴 URL 的 ASCII `)`/`"`/`'` 等合法 URL 字符截掉。修复：`python/bridge.py` 复用上游 `app.core.links` 的 `extract_urls/unwrap_links/no_link_reason`，新增 `extract_links` 并在 `parse/start_extract/download(reparse_url)` 入口统一提取；`PythonBridge.extractLinks` + `Index.submitInput` 统一所有入口（手动输入、粘贴、系统分享冷/热启动、历史、失败重试、批量与合集）；多链接按原顺序去重，逐个解析加入队列，单链接失败不阻断其余；保留 URL 参数/编码/片段，修剪 URL 尾随中文标点与空白，识别不到给中文提示；上游 `app.core.links` 缺失时保留最小回退。不要回退为仅 B 站专用正则或把原始文案直接交给 yt-dlp。

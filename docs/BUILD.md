@@ -48,7 +48,7 @@ tools/smoke_test.sh               # 先离线校验（parity/zip/PY_REV），再
   "$HDC" -t <serial> install -r entry/build/default/outputs/default/entry-default-unsigned.hap
   "$HDC" -t <serial> shell aa start -b com.videodl.app -a EntryAbility
   ```
-- 真机需签名，属后期验收清单，本阶段不要求；模拟器通过不等于真机通过。
+- 真机需签名。2026-12-29，项目维护者反馈已完成真机测试，本次测试范围内结果与模拟器一致。尚未提供逐项用例、机型及日志，因此逐项真机验证数量仍按已有证据统计。
 
 ## DSH 环境（只读核查结论）
 - DSH `0.4.0-rc.1`，profile `desktop`（`~/.dsh/profiles/desktop`）；CLI：`/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh`（不在 PATH）。

@@ -254,6 +254,16 @@ def collect_managed(root: Path, require_lock=True):
             raise PackError("shared source is a symlink: %s" % p)
         add(dest, p)
 
+    # Upstream app/site_login.py exists in the shared source tree but is not yet
+    # listed in android/app/build.gradle.kts include(...).  Ship it verbatim so
+    # login metadata/status (runtime_caps, login_sites) uses the real upstream
+    # contract; keep it optional for older upstream checkouts without the file.
+    shared_login = root / "app" / "site_login.py"
+    if shared_login.is_file():
+        if shared_login.is_symlink():
+            raise PackError("shared source is a symlink: app/site_login.py")
+        add(SITE + "app/site_login.py", shared_login)
+
     bridge_root = root / "android" / "app" / "src" / "main" / "python"
     if not bridge_root.is_dir():
         raise PackError("missing Android Python bridge directory")

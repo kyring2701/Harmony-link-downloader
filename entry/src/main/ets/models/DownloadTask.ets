@@ -48,6 +48,12 @@ export interface DownloadTask extends TaskRec {
   optionTag: string;
   choice: string;
   outDir: string;
+  /** 任务是否需要重新登录（统一任务边界用；由错误/状态推断时可不填）。 */
+  needsLogin?: boolean;
+  /** 恢复方式：token=原版真实续传核验，reparse=重新解析降级，fresh=新下载。 */
+  resumeMode?: string;
+  /** 原版恢复凭据（仅本机应用私有任务记录，不显示、不写日志）。 */
+  resumeToken: string;
 }
 
 export interface DownloadTaskPatch {
@@ -76,6 +82,8 @@ export interface DownloadTaskPatch {
   optionTag?: string;
   choice?: string;
   outDir?: string;
+  resumeMode?: string;
+  resumeToken?: string;
 }
 
 export function taskStateLabel(state: DownloadTaskState): string {

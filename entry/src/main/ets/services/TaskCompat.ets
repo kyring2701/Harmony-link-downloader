@@ -1,5 +1,5 @@
 import { PanTaskView, PanOutputFile } from '../models/PanModels';
-import { DownloadTaskState } from '../models/DownloadTask';
+import { DownloadTask, DownloadTaskState } from '../models/DownloadTask';
 
 /** 统一任务文件引用；只在服务边界由真实返回字段转换，不猜别名。 */
 export interface TaskFileRef {
@@ -12,14 +12,20 @@ export interface TaskFileRef {
 export interface TaskBoundary {
   id: string;
   engine: string;
+  taskType: string;
   state: DownloadTaskState;
   status: string;
   progress: number;
+  totalBytes: number;
+  completedBytes: number;
+  speedBps: number;
   files: TaskFileRef[];
+  outputs: string[];
   error: string;
   needsLogin: boolean;
   retryAt: number;
   retryable: boolean;
+  actions: string[];
   mediaFormat: string;
   warnings: string[];
 }
@@ -29,6 +35,56 @@ export interface PanTaskNormalizeResult {
   errors: string[];
   task: PanTaskView | null;
   boundary: TaskBoundary | null;
+}
+
+export interface TaskNormalizeResult {
+  valid: boolean;
+  errors: string[];
+  boundary: TaskBoundary | null;
+}
+
+export interface PythonTaskSubRef {
+  path?: string;
+}
+
+/** 与 DownloadTask 兼容的最小 Python 任务视图（避免服务层反向依赖 store）。 */
+export interface PythonTaskLike {
+  id?: string;
+  title?: string;
+  state?: string;
+  status?: string;
+  contentType?: string;
+  path?: string;
+  exportPath?: string;
+  downloadedBytes?: number;
+  totalBytes?: number;
+  progress?: number;
+  speedBps?: number;
+  error?: string;
+  resumable?: boolean;
+  sourceUrl?: string;
+  needsLogin?: boolean;
+  subs?: PythonTaskSubRef[];
+}
+
+/** 统一任务可执行操作（只列出服务层真实能执行的动作，不暴露未实现入口）。 */
+export function taskActionsFor(engine: string, state: DownloadTaskState, needsLogin: boolean,
+  retryable: boolean, resumable: boolean): string[] {
+  if (state === DownloadTaskState.Queued || state === DownloadTaskState.Downloading ||
+    state === DownloadTaskState.Resolving || state === DownloadTaskState.Merging ||
+    state === DownloadTaskState.Exporting) {
+    return engine === 'go' ? ['pause', 'cancel'] : ['pause', 'cancel'];
+  }
+  if (state === DownloadTaskState.Paused) {
+    return resumable ? ['resume', 'cancel'] : ['cancel'];
+  }
+  if (state === DownloadTaskState.Failed || state === DownloadTaskState.Cancelled) {
+    return retryable ? ['retry'] : [];
+  }
+  if (state === DownloadTaskState.Completed) {
+    return ['open', 'export'];
+  }
+  return resumable && !needsLogin ? ['resume'] : [];
 }
 
 /** Python TaskRec 旧字段（state/status 文本）到统一状态；规则与原 DownloadStore 一致。 */
@@ -227,16 +283,95 @@ export function normalizePanTask(raw: PanTaskView | null): PanTaskNormalizeResul
   const boundary: TaskBoundary = {
     id: raw.id,
     engine: 'go',
+    taskType: raw.provider,
     state: mapGoTaskState(status),
     status: status,
     progress: progress,
+    totalBytes: size,
+    completedBytes: downloaded,
+    speedBps: raw.speed,
     files: files,
+    outputs: files.map((f: TaskFileRef) => f.path),
     error: raw.error,
     needsLogin: needsLogin,
     retryAt: raw.retryAt,
     retryable: retryable,
+    actions: taskActionsFor('go', mapGoTaskState(status), needsLogin, retryable, status === 'paused' || status === 'failed'),
     mediaFormat: mediaFormat,
     warnings: warnings
   };
   return { valid: true, errors: [], task: raw, boundary: boundary };
+}
+
+/** Python/系统任务记录（任务页 DownloadTask）→ 同一对外任务边界。 */
+export function normalizePythonTaskView(raw: DownloadTask | PythonTaskLike | null | undefined): TaskNormalizeResult {
+  if (raw === null || raw === undefined) {
+    return { valid: false, errors: ['任务为空'], boundary: null };
+  }
+  const errors: string[] = [];
+  if (typeof raw.id !== 'string' || raw.id.length === 0) {
+    errors.push('缺少必需字段: id');
+  }
+  if (raw.state !== undefined && typeof raw.state !== 'string') {
+    errors.push('任务状态类型错误: state');
+  }
+  if (raw.status !== undefined && typeof raw.status !== 'string') {
+    errors.push('任务状态类型错误: status');
+  }
+  if (errors.length > 0) {
+    return { valid: false, errors: errors, boundary: null };
+  }
+  const stateText = typeof raw.state === 'string' ? raw.state : '';
+  const statusText = typeof raw.status === 'string' ? raw.status : '';
+  const state = mapPythonTaskState(stateText, statusText);
+  const total = typeof raw.totalBytes === 'number' && isFinite(raw.totalBytes) ? Math.max(0, raw.totalBytes) : 0;
+  const done = typeof raw.downloadedBytes === 'number' && isFinite(raw.downloadedBytes) ? Math.max(0, raw.downloadedBytes) : 0;
+  const speed = typeof raw.speedBps === 'number' && isFinite(raw.speedBps) ? Math.max(0, raw.speedBps) : 0;
+  const progress = total > 0 ? Math.min(100, Math.max(0, typeof raw.progress === 'number' && isFinite(raw.progress) ? raw.progress : done * 100 / total)) :
+    (state === DownloadTaskState.Completed ? 100 : (typeof raw.progress === 'number' && isFinite(raw.progress) ? Math.max(0, Math.min(99.9, raw.progress)) : 0));
+  const outputs: string[] = [];
+  const files: TaskFileRef[] = [];
+  if (typeof raw.path === 'string' && raw.path.length > 0) {
+    outputs.push(raw.path);
+    const slash = raw.path.lastIndexOf('/');
+    files.push({ path: raw.path, name: slash >= 0 ? raw.path.substring(slash + 1) : raw.path, size: total });
+  }
+  if (typeof raw.exportPath === 'string' && raw.exportPath.length > 0) {
+    outputs.push(raw.exportPath);
+  }
+  const subs = raw.subs ?? [];
+  for (let i = 0; i < subs.length; i++) {
+    const p = subs[i]?.path;
+    if (typeof p === 'string' && p.length > 0) {
+      const slash = p.lastIndexOf('/');
+      files.push({ path: p, name: slash >= 0 ? p.substring(slash + 1) : p, size: 0 });
+    }
+  }
+  const needsLogin = raw.needsLogin === true || statusText.indexOf('登录') >= 0 || (raw.error ?? '').indexOf('登录') >= 0;
+  const resumable = raw.resumable !== false && typeof raw.sourceUrl === 'string' && raw.sourceUrl.length > 0;
+  const retryable = (state === DownloadTaskState.Failed || state === DownloadTaskState.Cancelled) && resumable && !needsLogin;
+  const mediaFormat = files.length > 0 ? mediaFormatOfFile(files[0].path) :
+    (typeof raw.path === 'string' ? mediaFormatOfFile(raw.path) : '');
+  const title = typeof raw.title === 'string' && raw.title.length > 0 ? raw.title : raw.id as string;
+  const boundary: TaskBoundary = {
+    id: raw.id as string,
+    engine: 'python',
+    taskType: typeof raw.contentType === 'string' && raw.contentType.length > 0 ? raw.contentType : 'video',
+    state: state,
+    status: statusText.length > 0 ? statusText : title,
+    progress: progress,
+    totalBytes: total,
+    completedBytes: done,
+    speedBps: speed,
+    files: files,
+    outputs: outputs,
+    error: typeof raw.error === 'string' ? raw.error : '',
+    needsLogin: needsLogin,
+    retryAt: 0,
+    retryable: retryable,
+    actions: taskActionsFor('python', state, needsLogin, retryable, resumable),
+    mediaFormat: mediaFormat,
+    warnings: []
+  };
+  return { valid: true, errors: [], boundary: boundary };
 }

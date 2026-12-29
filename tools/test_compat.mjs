@@ -23,7 +23,8 @@ const rewrite = (code) => code
   .replace(/require\("\.\.\/services\/TaskCompat"\)/g, 'require("./TaskCompat.cjs")')
   .replace(/require\("\.\.\/generated\/Capabilities"\)/g, 'require("./CapabilitiesGen.cjs")')
   .replace(/require\("\.\/Capabilities"\)/g, 'require("./Capabilities.cjs")')
-  .replace(/require\("\.\/TaskCompat"\)/g, 'require("./TaskCompat.cjs")');
+  .replace(/require\("\.\/TaskCompat"\)/g, 'require("./TaskCompat.cjs")')
+  .replace(/require\("\.\/MediaService"\)/g, 'require("./MediaServiceStub.cjs")');
 const files = [
   ['models/AppModels.ets', 'AppModels.cjs'], ['models/PanModels.ets', 'PanModels.cjs'],
   ['models/DownloadTask.ets', 'DownloadTask.cjs'], ['services/TaskCompat.ets', 'TaskCompat.cjs'],
@@ -31,15 +32,21 @@ const files = [
   ['services/RuntimeCompat.ets', 'RuntimeCompat.cjs'], ['services/VideoFormatPolicy.ets', 'VideoFormatPolicy.cjs'],
   ['stores/DownloadStore.ets', 'DownloadStore.cjs'],
   ['services/SiteLoginService.ets', 'SiteLoginService.cjs'],
-  ['services/ContentService.ets', 'ContentService.cjs']
+  ['services/ContentService.ets', 'ContentService.cjs'],
+  ['services/ClipService.ets', 'ClipService.cjs']
 ];
+fs.writeFileSync(path.join(outDir, 'MediaServiceStub.cjs'),
+  'exports.MediaService = { process: async (req) => ({ ok: true, output: req.output, doneMs: req.duration * 1000, totalMs: req.duration * 1000 }) };\n');
 for (const [rel, out] of files) {
   const src = fs.readFileSync(path.join(root, 'entry/src/main/ets', rel), 'utf8');
   const js = ts.transpileModule(src, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText;
   fs.writeFileSync(path.join(outDir, out), rewrite(js));
 }
 const { Capabilities } = require(path.join(outDir, 'Capabilities.cjs'));
-const { normalizePanTask, mapGoTaskState, mapPythonTaskState, mediaFormatOfFile, shouldAcceptGoProgress } = require(path.join(outDir, 'TaskCompat.cjs'));
+const {
+  normalizePanTask, normalizePythonTaskView, taskActionsFor,
+  mapGoTaskState, mapPythonTaskState, mediaFormatOfFile, shouldAcceptGoProgress
+} = require(path.join(outDir, 'TaskCompat.cjs'));
 const {
   normalizePythonParse, normalizePythonEvent, normalizePanAccounts, normalizePanDetect,
   normalizePanTasksData, normalizePanSettings
@@ -49,6 +56,7 @@ const { DownloadStore, DOWNLOAD_STORE_SCHEMA_VERSION } = require(path.join(outDi
 const { DownloadTaskState, isTerminalState, shouldAcceptDownloadProgress } = require(path.join(outDir, 'DownloadTask.cjs'));
 const { SiteLoginService, SITE_LOGIN_SPECS } = require(path.join(outDir, 'SiteLoginService.cjs'));
 const { ContentService } = require(path.join(outDir, 'ContentService.cjs'));
+const { ClipService } = require(path.join(outDir, 'ClipService.cjs'));
 
 let passed = 0;
 function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); passed++; }
@@ -356,4 +364,155 @@ assert(shouldAcceptGoProgress('completed') === false && shouldAcceptGoProgress('
   shouldAcceptGoProgress('cancelled') === false && shouldAcceptGoProgress('canceled') === false, 'L go terminal rejects late progress');
 assert(shouldAcceptGoProgress('running') === true && shouldAcceptGoProgress('queued') === true, 'L go active accepts progress');
 
-console.log('PASS test_compat: ' + passed + ' assertions');
+// M. 统一任务边界：大小/速度/动作 + Python/Go 同形
+assert(norm.boundary.totalBytes === 1000 && norm.boundary.completedBytes === 250 && norm.boundary.speedBps === 10, 'M go boundary bytes/speed');
+assert(norm.boundary.actions.includes('pause') && norm.boundary.actions.includes('cancel'), 'M go running actions');
+const pausedGo = normalizePanTask({ ...raw, status: 'paused' });
+assert(pausedGo.boundary.actions.includes('resume') && pausedGo.boundary.actions.includes('cancel'), 'M go paused actions');
+const cancelledGo = normalizePanTask({ ...raw, status: 'cancelled' });
+assert(!cancelledGo.boundary.actions.includes('retry'), 'M go cancelled has no retry protocol');
+const pyTask = normalizePythonTaskView({
+  id: 'p1', title: 'clip', state: 'downloading', status: '下载中', contentType: 'audio',
+  path: '/d/a.m4a', downloadedBytes: 25, totalBytes: 100, progress: 25, speedBps: 7,
+  error: '', resumable: true, sourceUrl: 'https://example.test/v', subs: [{ path: '/d/a.srt' }]
+});
+assert(pyTask.valid && pyTask.boundary.engine === 'python' && pyTask.boundary.taskType === 'audio', 'M python boundary engine/type');
+assert(pyTask.boundary.completedBytes === 25 && pyTask.boundary.totalBytes === 100 && pyTask.boundary.speedBps === 7, 'M python boundary bytes/speed');
+assert(pyTask.boundary.files.length === 2 && pyTask.boundary.mediaFormat === 'm4a', 'M python boundary files/format');
+assert(pyTask.boundary.actions.includes('pause') && pyTask.boundary.actions.includes('cancel'), 'M python running actions');
+const pyPaused = normalizePythonTaskView({
+  id: 'p2', title: 'clip', state: 'paused', status: '已暂停', path: '', downloadedBytes: 0, totalBytes: 0,
+  progress: 0, speedBps: 0, error: '', resumable: true, sourceUrl: 'https://example.test/v'
+});
+assert(pyPaused.boundary.actions.includes('resume') && pyPaused.boundary.actions.includes('cancel'), 'M python paused actions');
+const pyFailedNoUrl = normalizePythonTaskView({
+  id: 'p3', title: 'clip', state: 'failed', status: '失败', path: '', downloadedBytes: 0, totalBytes: 0,
+  progress: 0, speedBps: 0, error: '需要登录', resumable: true, sourceUrl: ''
+});
+assert(pyFailedNoUrl.boundary.needsLogin && !pyFailedNoUrl.boundary.actions.includes('retry'), 'M python login/no-url blocks retry');
+assert(normalizePythonTaskView(null).valid === false && normalizePythonTaskView({ title: 'x' }).errors[0].includes('id'), 'M python task validation');
+assert(taskActionsFor('python', DownloadTaskState.Completed, false, false, false).join(',') === 'open,export', 'M completed actions');
+
+// N. 原版登录站点元数据动态覆盖与回退（未知新站点无需改 UI）
+const added = SiteLoginService.applyMetadata({
+  ok: true,
+  sites: [
+    { site: 'newsite.example', name: '新站点', url: 'https://newsite.example/login', domains: ['newsite.example'], names: ['sid'], common: true },
+    { site: 'pixiv.net', name: 'Pixiv', url: 'https://accounts.pixiv.net/login', domains: ['pixiv.net'], names: ['PHPSESSID'] },
+    { site: 'BAD SITE', name: 'bad', url: 'https://bad.example/' },
+    { site: 'nohttps.example', name: 'bad', url: 'http://nohttps.example/' },
+    { site: 'newsite.example', name: 'dup', url: 'https://dup.example/' }
+  ]
+});
+assert(added === 2 && SiteLoginService.source() === 'app.site_login', 'N runtime metadata applied/deduped');
+assert(SiteLoginService.spec('newsite.example') !== null && SiteLoginService.hostAllowed('https://sub.newsite.example/a', 'newsite.example'), 'N new site host allowed');
+assert(!SiteLoginService.hostAllowed('https://evilnewsite.example/a', 'newsite.example'), 'N lookalike new site rejected');
+assert(SiteLoginService.applyMetadata('{broken') === 0 && SiteLoginService.spec('newsite.example') !== null, 'N bad JSON keeps last valid metadata');
+assert(SiteLoginService.applyMetadata({ ok: true, sites: [] }) === 0, 'N empty metadata rejected');
+SiteLoginService.resetRuntimeMetadata();
+assert(SiteLoginService.specs().length === 3 && SiteLoginService.source() === 'builtin', 'N fallback snapshot restored');
+assert(SiteLoginService.hostAllowed('https://yuanbao.tencent.com/', 'tencent.com'), 'N builtin tencent still works');
+
+// O. 运行时能力发现失败不破坏编译期回退，成功时接入原版动态白名单/恢复/登录站点
+const fallbackManifest = Capabilities.manifest();
+assert(Capabilities.runtimeAttached() === false && Capabilities.runtime().source === 'builtin', 'O no runtime uses compile manifest');
+assert(Capabilities.runtimeMethodAllowed('call', 'collection_entries') === true, 'O fallback whitelist callable');
+assert(Capabilities.attachRuntime({ ok: false, error: 'temporary failure' }) === false, 'O failed runtime rejected');
+assert(Capabilities.runtimeAttached() === false && Capabilities.providerAllowed('baidu'), 'O failed runtime ignored');
+assert(Capabilities.attachRuntime({ ok: true, schemaVersion: 2, protocol: 'future', whitelist: { call: [], rpc: [] } }) === false,
+  'O incompatible runtime schema rejected');
+assert(Capabilities.runtimeAttached() === false, 'O incompatible runtime not attached');
+assert(Capabilities.attachRuntime({
+  ok: true, schemaVersion: 1, protocol: 'ohos-bridge-v1', coreVersion: 'upstream-test',
+  whitelist: { call: ['parse', 'collection_entries', 'newFutureMethod'], rpc: ['qr_start'] },
+  parseParams: ['url', 'playlet', 'private_pick', 'probe', 'request_id', 'future_flag'],
+  downloadParams: ['key', 'choice', 'want_subs', 'out_dir', 'task_id', 'tag', 'pick', 'reparse_url'],
+  resume: { token: true, download: true }, clip: { prepare: true, read: true, error: true, close: true },
+  loginSites: [{ site: 'newsite.example', name: '新站点', url: 'https://newsite.example/login', domains: ['newsite.example'], names: ['sid'] }],
+  loginSitesSource: 'app.site_login'
+}) === true, 'O runtime snapshot attached');
+assert(Capabilities.runtimeAttached() && Capabilities.runtimeMethodAllowed('call', 'newFutureMethod'), 'O runtime method exposed');
+assert(!Capabilities.runtimeMethodAllowed('call', 'arbitraryInternal'), 'O runtime still whitelist');
+assert(Capabilities.runtime().resume.token === true && Capabilities.runtime().clip.prepare === true, 'O runtime resume/clip flags');
+assert(Capabilities.goCommandSupported('pauseMany', ['ping', 'pauseMany']), 'O go runtime methods');
+assert(Capabilities.runtimeLoginSites() !== null && Capabilities.runtimeLoginSites().sites.length === 1, 'O runtime login sites');
+Capabilities.resetRuntime();
+assert(Capabilities.runtimeAttached() === false && Capabilities.runtime().source === 'builtin' &&
+  Capabilities.manifest().schemaVersion === fallbackManifest.schemaVersion, 'O reset fallback');
+
+// P. 扩展字段/新增同协议清晰度保留（不依赖中文标题）
+const futureParse = normalizePythonParse({
+  key: 'kf', title: 'Video', url: 'https://example.test/v',
+  futureVideoField: { nested: 1 }, custom_top: 'keep',
+  options: [
+    { choice: 'future-choice-8k', kind: 'video', label: '4320P · HDR10+ · AV1', res: 4320, tag: '4320P', futureOptionField: 'x', hdr: true },
+    { choice: 'future-audio', kind: 'audio', label: '空间音频', res: 0, spatial: true }
+  ]
+});
+assert(futureParse.valid && futureParse.data.extra.custom_top === 'keep', 'P top-level unknown field preserved');
+assert(futureParse.data.extra.futureVideoField.nested === 1, 'P video unknown field preserved');
+const optF = futureParse.data.options[0];
+assert(optF.choice === 'future-choice-8k' && optF.res === 4320 && optF.kind === 'video', 'P new quality stable choice/res kept');
+assert(optF.extra.futureOptionField === 'x' && optF.extra.hdr === true, 'P option unknown fields preserved');
+assert(pickDefaultFormat(futureParse.data, 4320, false, 'best').index === 0, 'P upstream new quality auto picked');
+const futureEvent = normalizePythonEvent({ event: 'resume_ready', task_id: 't', key: 'k', restart: true, future_field: 9 });
+assert(futureEvent.valid, 'P unknown event tolerated');
+assert(normalizePythonEvent({ event: 'resume_ready', task_id: 't', key: 'k', restart: true }).event.event === 'resume_ready', 'P resume_ready normalized');
+assert(normalizePythonEvent({ event: 'progress', done: 3, total: 10, new_metric: 5 }).valid, 'P new progress field kept');
+
+// Q. 片段服务：稳定 choice 透传、事件协议、边界读取、错误 JSON 解析与资源关闭
+const clipCalls = [];
+const clipClosed = [];
+const clipBridge = {
+  clipPrepare(key, index, start, end, outDir, requestId) {
+    clipCalls.push({ key, index, start, end, outDir, requestId });
+    return { ok: true };
+  },
+  clipRead(id, start, end) {
+    if (id === 7 && start === 0 && end === 3) return { ok: true, length: 3, data: 'YWJj' };
+    return { ok: false, error: 'bad range' };
+  },
+  clipError(id) {
+    if (id === 7) return '{"error":"net down","whole":false}';
+    if (id === 8) return 'plain error';
+    return '';
+  },
+  clipClose(id) { clipClosed.push(id); return { ok: true }; }
+};
+const clipSvc = new ClipService(clipBridge);
+const clipPromise = clipSvc.prepare('parse:demo', 'choice-video', 1.5, 8, '/tmp/clip');
+assert(clipCalls.length === 1 && clipCalls[0].index === 'choice-video', 'Q choice string forwarded');
+const reqId = clipCalls[0].requestId;
+clipSvc.onEvent({ event: 'clip_ready', request_id: reqId, data: { extra: {
+  title: 'Demo', tag: 't', index: 1, choice: 'choice-video', ext: 'mp4', note: 'n',
+  streams: [{ kind: 'video', id: 7, size: 12 }, { kind: 'audio', id: 8, size: 4 }]
+} } });
+clipPromise.then((prepared) => {
+  assert(prepared.ok && prepared.title === 'Demo' && prepared.choice === 'choice-video' && prepared.streams.length === 2, 'Q prepare event parsed');
+  assert(clipSvc.readChunk(7, 0, 3) === 'YWJj', 'Q readChunk base64');
+  let threw = false;
+  try { clipSvc.readChunk(7, 3, 1); } catch (e) { threw = true; }
+  assert(threw, 'Q readChunk propagates bridge error');
+  assert(clipSvc.error(7) === 'net down' && clipSvc.errorDetail(7).whole === false && clipSvc.errorDetail(7).cancelled === false,
+    'Q clip_error JSON parsed');
+  assert(clipSvc.error(8) === 'plain error' && clipSvc.error(9) === '', 'Q clip_error plain/empty handled');
+  clipSvc.closeAll();
+  assert(clipClosed.join(',') === '7,8', 'Q tracked readers closed');
+  return clipSvc.processRange('/in.mp4', '/out.mp4', 2, 2, false);
+}).then((badRange) => {
+  assert(badRange.ok === false, 'Q invalid time range rejected');
+  return clipSvc.processRange('/in.mp4', '/out.mp4', 1, 4, true);
+}).then((cut) => {
+  assert(cut.ok === true && cut.durationMs === undefined && cut.doneMs === 3000, 'Q local range adapter uses MediaService');
+  // 事件中的错误/取消/whole 分支
+  const pending = clipSvc.prepare('parse:demo', 0, 0, 2, '/tmp/clip');
+  const id2 = clipCalls[clipCalls.length - 1].requestId;
+  clipSvc.onEvent({ event: 'clip_ready', request_id: id2, data: { error: '不可分段', whole: true } });
+  return pending;
+}).then((failed) => {
+  assert(!failed.ok && failed.error === '不可分段' && failed.whole === true && failed.cancelled === false, 'Q whole fallback signal parsed');
+  console.log('PASS test_compat: ' + passed + ' assertions');
+}).catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});

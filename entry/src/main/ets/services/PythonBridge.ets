@@ -1,5 +1,7 @@
 import linkdown from 'liblinkdown.so';
-import { Ack, CallReply, ExtractResult, PollReply, RpcAck, RpcReply } from '../models/AppModels';
+import {
+  Ack, CallReply, ClipReadReply, ExtractResult, PollReply, ResumeTokenReply, RpcAck, RpcReply
+} from '../models/AppModels';
 
 function parseReplyObject(raw: string): Object | null {
   try {
@@ -87,8 +89,15 @@ export class PythonBridge {
     return parseAck(raw, 'invoke');
   }
 
-  parse(url: string, requestId: string = ''): Ack {
-    const raw = linkdown.invoke('parse', JSON.stringify({ url: url, request_id: requestId }));
+  parse(url: string, requestId: string = '', playlet: string = '', privatePick: string = '',
+    probe: boolean = true): Ack {
+    const raw = linkdown.invoke('parse', JSON.stringify({
+      url: url,
+      request_id: requestId,
+      playlet: playlet,
+      private_pick: privatePick,
+      probe: probe
+    }));
     return parseAck(raw, 'invoke');
   }
 
@@ -144,6 +153,93 @@ export class PythonBridge {
   pause(): Ack {
     const raw = linkdown.invoke('cancel', JSON.stringify({ mode: 'pause' }));
     return parseAck(raw, 'invoke');
+  }
+
+  /** 原版恢复凭据：由历史解析记录 + 所选 choice 生成，重启后用于真实续传核验。 */
+  resumeToken(key: string, choice: string): ResumeTokenReply {
+    try {
+      const raw = linkdown.invoke('resume_token', JSON.stringify({ key: key, choice: choice }));
+      const obj = parseReplyObject(raw);
+      if (obj === null) {
+        return { ok: false, error: '恢复凭据协议解析失败' };
+      }
+      return obj as ResumeTokenReply;
+    } catch (e) {
+      return { ok: false, error: '恢复凭据获取失败' };
+    }
+  }
+
+  /** 真实续传：交给 upstream video_resume 核实作品/档位/缓存，再下载到原目录。 */
+  resumeDownload(token: string, outDir: string, taskId: string, wantSubs: boolean,
+    choice: string = '', index: number = 0, pick: string = ''): Ack {
+    const raw = linkdown.invoke('resume_download', JSON.stringify({
+      token: token,
+      out_dir: outDir,
+      task_id: taskId,
+      want_subs: wantSubs,
+      choice: choice,
+      index: index,
+      pick: pick
+    }));
+    return parseAck(raw, 'invoke');
+  }
+
+  /** 原版 clip_prepare/clip_read/clip_error/clip_close 复用（数据面 base64 分块）。 */
+  clipPrepare(key: string, index: number | string, start: number, end: number, outDir: string,
+    requestId: string = ''): Ack {
+    const raw = linkdown.invoke('clip_prepare', JSON.stringify({
+      key: key, index: index, start: start, end: end, out_dir: outDir, request_id: requestId
+    }));
+    return parseAck(raw, 'invoke');
+  }
+
+  clipRead(id: number, start: number, end: number): ClipReadReply {
+    try {
+      const raw = linkdown.invoke('clip_read', JSON.stringify({ id: id, start: start, end: end }));
+      const obj = parseReplyObject(raw);
+      if (obj === null) {
+        return { ok: false, error: '片段读取协议解析失败' };
+      }
+      return obj as ClipReadReply;
+    } catch (e) {
+      return { ok: false, error: '片段读取失败' };
+    }
+  }
+
+  clipError(id: number): string {
+    try {
+      const raw = linkdown.invoke('clip_error', JSON.stringify({ id: id }));
+      const obj = parseReplyObject(raw) as Record<string, Object> | null;
+      if (obj === null || obj['ok'] !== true) {
+        return '片段状态查询失败';
+      }
+      return typeof obj['error'] === 'string' ? obj['error'] as string : '';
+    } catch (e) {
+      return '片段状态查询失败';
+    }
+  }
+
+  clipClose(id: number): Ack {
+    const raw = linkdown.invoke('clip_close', JSON.stringify({ id: id }));
+    return parseAck(raw, 'invoke');
+  }
+
+  /** 原版站点登录元数据（只含站点/域名/登录页，不含 Cookie 值）。 */
+  loginSites(): Object | null {
+    try {
+      return parseReplyObject(linkdown.invoke('login_sites', '{}'));
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /** 运行时能力发现：版本化快照；失败返回 null 由 Capabilities 回退到编译期清单。 */
+  runtimeCaps(): Object | null {
+    try {
+      return parseReplyObject(linkdown.invoke('runtime_caps', '{}'));
+    } catch (e) {
+      return null;
+    }
   }
 
   releaseKeys(): Ack {

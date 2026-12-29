@@ -259,6 +259,7 @@ struct Index {
   @State panWebKind: string = '';
   @State panWebMsg: string = '';
   @State siteAccounts: SiteAccount[] = [];
+  @State siteLoginSpecs: SiteLoginSpec[] = SITE_LOGIN_SPECS;
   @State siteChecks: SiteCheck[] = [];
   @State siteCheckSites: string[] = [];
   @State siteMsg: string = '';
@@ -427,6 +428,7 @@ struct Index {
       console.info('[startup] py_runtime_ms=' + (tCore - tRuntime).toString() +
         ' py_core_ms=' + (Date.now() - tCore).toString() +
         ' python_ready_ms=' + (Date.now() - this.startupAt).toString());
+      this.applyRuntimeCapabilities();
       this.ready = true;
       this.service.filesDir = filesDir;
       this.service.saveDir = this.saveDir;
@@ -460,6 +462,25 @@ struct Index {
 
   private onSharedChanged(): void {
     this.consumeShared();
+  }
+
+  /** 运行时能力发现：失败时保留编译期 Capabilities/SiteLoginService 快照，不影响启动。 */
+  private applyRuntimeCapabilities(): void {
+    try {
+      const caps = this.bridge.runtimeCaps();
+      const attached = Capabilities.attachRuntime(caps);
+      let meta: Object | null = Capabilities.runtimeLoginSites();
+      if (meta === null) {
+        meta = this.bridge.loginSites();
+      }
+      const count = meta !== null ? SiteLoginService.applyMetadata(meta) : 0;
+      this.siteLoginSpecs = SiteLoginService.specs();
+      console.info('[startup] runtime_caps=' + (attached ? '1' : '0') + ' login_sites=' + count.toString() +
+        ' source=' + SiteLoginService.source());
+    } catch (e) {
+      this.siteLoginSpecs = SiteLoginService.specs();
+      console.info('[startup] runtime_caps=0 login_sites=fallback');
+    }
   }
 
   private consumeShared(): void {
@@ -1585,6 +1606,25 @@ struct Index {
     if (entries.length === 0) {
       this.panNotice = '请先勾选要下载的文件或文件夹';
       return;
+    }
+    try {
+      let sizes: number[] = [];
+      let folders = 0;
+      for (let i = 0; i < entries.length; i++) {
+        if (entries[i].isDir) {
+          folders++;
+        } else {
+          sizes.push(entries[i].size);
+        }
+      }
+      const note = await this.pan.stageNote(this.panSessionId, sizes, folders);
+      this.panDownloadNote = note.text;
+      if (note.warn || note.login) {
+        this.panNotice = note.text.length > 0 ? note.text : '原版服务提示当前内容无法下载，请检查空间或登录状态';
+        return;
+      }
+    } catch (e) {
+      // 原版提醒接口失败不阻断队列提交，由后续 addShareTasks 返回明确错误。
     }
     this.panAdding = true;
     this.panError = '';
@@ -6398,7 +6438,7 @@ struct Index {
             .fontColor($r('app.color.ds_primary_text'))
             .width('100%')
         }
-        ForEach(SITE_LOGIN_SPECS, (spec: SiteLoginSpec) => {
+        ForEach(this.siteLoginSpecs, (spec: SiteLoginSpec) => {
           Column({ space: 5 }) {
             Text(spec.label)
               .fontSize(13)

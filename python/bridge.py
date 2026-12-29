@@ -3,6 +3,8 @@
 NAPI `invoke(method, argsJSON)` calls `invoke()` on this module; workers push
 events that the ArkUI page collects with `poll`.
 """
+import base64
+import inspect
 import json
 import os
 import queue
@@ -30,49 +32,168 @@ STATE = {
 SPEED_PATCHED = False
 # 鸿蒙侧合法业务调用的显式白名单：NAPI 不可用任意名字反射上游内部方法。
 BRIDGE_CALL_WHITELIST = frozenset({
-    'collection_entries', 'collection_more', 'cover', 'history_add', 'history_clear',
-    'history_delete', 'history_delete_selected', 'history_details', 'history_item',
-    'history_list', 'history_move', 'history_outputs', 'history_rename',
-    'history_sections', 'history_targets', 'parse_clear', 'parse_counts', 'parse_delete',
-    'parse_list', 'parse_move', 'parse_rename', 'parsed_details', 'section_create',
-    'section_delete', 'set_codec_pref', 'set_connections', 'set_show_hdr',
-    'help_json', 'core_info', 'core_reset',
+    # 原版只读/生命周期与站点、合集、历史记录接口（全部直接转发 android_bridge 导出函数）
+    'direct_media_url', 'retain_result', 'release_result', 'extract_urls', 'unwrap_links',
+    'no_link_reason', 'video_resume_token', 'pixiv_verify_private', 'collection_entries',
+    'collection_more', 'collection_switch', 'cover', 'danmaku_prepare', 'gallery_name',
+    'history_add', 'history_clear', 'history_delete', 'history_delete_selected',
+    'history_details', 'history_item', 'history_list', 'history_move', 'history_outputs',
+    'history_rename', 'history_sections', 'history_targets', 'parse_add', 'parse_clear',
+    'parse_counts', 'parse_delete', 'parse_list', 'parse_move', 'parse_rename',
+    'parsed_details', 'section_create', 'section_delete', 'section_hidden', 'section_update',
+    'set_codec_pref', 'set_connections', 'set_show_hdr', 'help_json', 'core_info', 'core_reset',
 })
 RPC_CALL_WHITELIST = frozenset({
     'qr_poll', 'bili_status', 'qr_start', 'bili_logout',
     'bili_favorites', 'site_cookies_save', 'cookies_status', 'cookies_clear',
-    'logins_check', 'login_test', 'cookies_preview', 'cookies_accept',
-    'core_info', 'core_latest', 'core_reset', 'app_check',
+    'logins_check', 'login_test', 'cookies_preview', 'cookies_accept', 'cookies_import',
+    'save_bilibili_cookies', 'core_info', 'core_latest', 'core_reset', 'app_check',
     'comments_fetch', 'comments_status', 'comments_cancel', 'danmaku_prepare',
 })
 INTERNAL_RPC_NAMES = frozenset({'comments_status', 'comments_cancel'})
 
+# 协议层参数允许列表与类型：只有这里声明过的执行参数才能进入上游实现。
+PARSE_ARGS = {
+    'url': ('str', 65536, True), 'playlet': ('str', 16384, False),
+    'private_pick': ('str', 256, False), 'probe': ('bool', 0, False),
+    'note': ('str', 2048, False), 'request_id': ('str', 128, False),
+}
+DOWNLOAD_ARGS = {
+    'key': ('str', 512, False), 'index': ('int', 0, False), 'choice': ('str', 512, False),
+    'want_subs': ('bool', 0, False), 'out_dir': ('str', 2048, False),
+    'task_id': ('str', 128, False), 'tag': ('str', 512, False), 'pick': ('str', 512, False),
+    'reparse_url': ('str', 65536, False), 'playlet': ('str', 16384, False),
+    'private_pick': ('str', 256, False),
+}
+RESUME_ARGS = {
+    'token': ('str', 16384, True), 'out_dir': ('str', 2048, False),
+    'task_id': ('str', 128, False), 'want_subs': ('bool', 0, False),
+    'pick': ('str', 512, False), 'choice': ('str', 512, False),
+    'index': ('int', 0, False),
+}
+CLIP_PREPARE_ARGS = {
+    'key': ('str', 512, True), 'index': ('str_or_int', 512, False),
+    'start': ('number', 0, True), 'end': ('number', 0, True),
+    'out_dir': ('str', 2048, True), 'task_id': ('str', 128, False),
+    'request_id': ('str', 128, False),
+}
+RESUME_TOKEN_ARGS = {'key': ('str', 512, True), 'choice': ('str', 512, False)}
+CLIP_READ_ARGS = {'id': ('int', 0, True), 'start': ('int', 0, True), 'end': ('int', 0, True)}
+# 每个后台 RPC 接口只接受其契约参数；未知字段直接拒绝，不向下游透传。
+RPC_ARG_SCHEMAS = {
+    'qr_start': {'out_png': ('str', 2048, False)},
+    'qr_poll': {}, 'bili_status': {}, 'bili_logout': {}, 'bili_favorites': {},
+    'site_cookies_save': {'site': ('str', 256, True), 'cookies_json': ('str', 1048576, True)},
+    'cookies_status': {}, 'cookies_clear': {'site': ('str', 256, False)},
+    'logins_check': {'force': ('bool', 0, False)},
+    'login_test': {'site': ('str', 256, True)},
+    'cookies_preview': {'text': ('str', 2097152, True)},
+    'cookies_accept': {'text': ('str', 2097152, True), 'selected': ('str_list', 256, False)},
+    'cookies_import': {'src_path': ('str', 2048, True)},
+    'save_bilibili_cookies': {'cookie_header': ('str', 65536, True)},
+    'core_info': {}, 'core_latest': {'channel': ('str', 32, False)},
+    'core_reset': {}, 'app_check': {'current': ('str', 128, True)},
+    'comments_fetch': {'url': ('str', 65536, True), 'opts_json': ('str', 65536, False),
+                       'out_root': ('str', 2048, True), 'yt_key': ('str', 512, False)},
+    'comments_status': {}, 'comments_cancel': {},
+    'danmaku_prepare': {'key': ('str', 512, True), 'index': ('str_or_int', 0, False),
+                        'out_dir': ('str', 2048, True), 'start': ('number', 0, False),
+                        'end': ('number', 0, False), 'area': ('int', 0, False)},
+}
+
+
+def _coerce_arg(name, value, spec):
+    kind, maxlen, required = spec
+    if value is None:
+        if required:
+            raise ValueError('缺少参数: ' + name)
+        return None
+    if kind == 'str':
+        if not isinstance(value, str):
+            raise ValueError('参数类型错误: ' + name + ' 需要字符串')
+        if len(value) > maxlen:
+            raise ValueError('参数过长: ' + name)
+        return value
+    if kind == 'bool':
+        if not isinstance(value, bool):
+            raise ValueError('参数类型错误: ' + name + ' 需要布尔值')
+        return value
+    if kind == 'int':
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError('参数类型错误: ' + name + ' 需要整数')
+        return value
+    if kind == 'number':
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError('参数类型错误: ' + name + ' 需要数值')
+        if value != value or value in (float('inf'), float('-inf')):
+            raise ValueError('参数类型错误: ' + name + ' 需要有限数值')
+        return value
+    if kind == 'str_or_int':
+        if isinstance(value, bool) or not isinstance(value, (str, int)):
+            raise ValueError('参数类型错误: ' + name + ' 需要字符串或整数')
+        if isinstance(value, str) and len(value) > maxlen:
+            raise ValueError('参数过长: ' + name)
+        return value
+    if kind == 'str_list':
+        if not isinstance(value, list) or any(not isinstance(v, str) or len(v) > maxlen for v in value):
+            raise ValueError('参数类型错误: ' + name + ' 需要字符串数组')
+        return list(value)
+    raise ValueError('不支持的参数类型: ' + name)
+
+
+def _validate_args(payload, schema, label):
+    if not isinstance(payload, dict):
+        raise ValueError(label + ' 参数必须是对象')
+    extra = [k for k in payload if k not in schema]
+    if extra:
+        raise ValueError(label + ' 包含未授权参数: ' + ','.join(sorted(str(k) for k in extra)[:5]))
+    out = {}
+    for key, spec in schema.items():
+        if key in payload:
+            out[key] = _coerce_arg(key, payload[key], spec)
+        elif spec[2]:
+            raise ValueError('缺少参数: ' + key)
+    return out
+
+
+class _CommentsJobState:
+    def __init__(self):
+        self.cancelled = False
+        self.progress = {}
+
 
 class _CommentsCallback:
+    def __init__(self, job_state):
+        self._state = job_state
+
     def is_cancelled(self):
-        return bool(STATE.get('comments_cancel'))
+        return bool(self._state.cancelled)
 
     def on_progress(self, raw):
         try:
-            STATE['comments_progress'] = json.loads(raw)
+            self._state.progress = json.loads(raw)
         except Exception:
-            STATE['comments_progress'] = {'message': str(raw)[:200]}
+            self._state.progress = {'message': str(raw)[:200]}
 
 
 def _run_comments_job(job):
     job_id = job['id']
+    job_state = job['state']
     try:
         ab = STATE['ab']
         values = dict(job.get('args') or {})
-        values['callback'] = _CommentsCallback()
-        STATE['comments_cancel'] = False
-        STATE['comments_progress'] = {}
+        values['callback'] = _CommentsCallback(job_state)
         result = ab.comments_fetch(**values)
         result = json.loads(json.dumps(result, ensure_ascii=False))
         entry = {'ok': True, 'state': 'done', 'result': result, 'error': ''}
     except Exception as e:
         _log('rpc comments_fetch error: ' + traceback.format_exc())
         entry = {'ok': False, 'state': 'error', 'result': None, 'error': _error(e)}
+    finally:
+        with RPC_LOCK:
+            if STATE.get('comments_job') is job_state:
+                STATE['comments_job'] = None
+                STATE['comments_progress'] = {}
     with RPC_LOCK:
         RPC_RESULTS[job_id] = entry
 MAX_KEYS = 64
@@ -130,13 +251,17 @@ def _rpc_worker():
                 threading.Thread(target=_run_comments_job, args=(job,), daemon=True).start()
                 continue
             if job['name'] == 'comments_status':
-                result = {'progress': STATE.get('comments_progress') or {},
-                          'cancel_requested': bool(STATE.get('comments_cancel'))}
+                job_state = STATE.get('comments_job')
+                result = {'progress': (job_state.progress if job_state else STATE.get('comments_progress') or {}),
+                          'cancel_requested': bool(job_state and job_state.cancelled)}
                 entry = {'ok': True, 'state': 'done', 'result': result, 'error': ''}
                 with RPC_LOCK:
                     RPC_RESULTS[job_id] = entry
                 continue
             if job['name'] == 'comments_cancel':
+                job_state = STATE.get('comments_job')
+                if job_state is not None:
+                    job_state.cancelled = True
                 STATE['comments_cancel'] = True
                 entry = {'ok': True, 'state': 'done', 'result': {'ok': True}, 'error': ''}
                 with RPC_LOCK:
@@ -160,15 +285,41 @@ def _rpc_worker():
 
 def _rpc_submit(payload):
     global RPC_SEQ, RPC_WORKER_STARTED
+    if not isinstance(payload, dict):
+        return {'ok': False, 'id': '', 'error': 'RPC 参数必须是对象'}
     name = str(payload.get('name') or '')
     if name not in RPC_CALL_WHITELIST:
         return {'ok': False, 'id': '', 'error': '接口未授权'}
     ab = STATE['ab']
     if ab is None:
         return {'ok': False, 'id': '', 'error': '内核尚未初始化'}
+    raw_values = payload.get('args')
+    if raw_values is None:
+        raw_values = {}
     fn = getattr(ab, name, None)
+    try:
+        if name in RPC_ARG_SCHEMAS:
+            values = _validate_args(raw_values, RPC_ARG_SCHEMAS[name], name)
+        else:
+            if not isinstance(raw_values, dict):
+                raise ValueError('RPC 参数必须是对象')
+            if not callable(fn):
+                raise ValueError('未知接口')
+            inspect.signature(fn).bind(**raw_values)
+            values = raw_values
+    except (ValueError, TypeError) as e:
+        return {'ok': False, 'id': '', 'error': _error(e)}
     if name not in INTERNAL_RPC_NAMES and not callable(fn):
         return {'ok': False, 'id': '', 'error': '未知接口'}
+    job_state = None
+    if name == 'comments_fetch':
+        with RPC_LOCK:
+            if STATE.get('comments_job') is not None:
+                return {'ok': False, 'id': '', 'error': '已有评论抓取进行中'}
+            job_state = _CommentsJobState()
+            STATE['comments_job'] = job_state
+            STATE['comments_cancel'] = False
+            STATE['comments_progress'] = {}
     with RPC_LOCK:
         RPC_SEQ += 1
         job_id = 'rpc-' + str(RPC_SEQ)
@@ -176,7 +327,7 @@ def _rpc_submit(payload):
         if not RPC_WORKER_STARTED:
             RPC_WORKER_STARTED = True
             threading.Thread(target=_rpc_worker, daemon=True).start()
-    RPC_JOBS.put({'id': job_id, 'name': name, 'args': payload.get('args')})
+    RPC_JOBS.put({'id': job_id, 'name': name, 'args': values, 'state': job_state})
     return {'ok': True, 'id': job_id, 'error': ''}
 
 
@@ -570,7 +721,10 @@ def _parse_worker(payload):
         url = extracted['urls'][0]
         payload['url'] = url
         ab = STATE['ab']
-        raw = ab.parse(url=url, probe=True, note=None, playlet='', private_pick='')
+        raw = ab.parse(url=url, probe=bool(payload.get('probe', True)),
+                       note=payload.get('note'),
+                       playlet=str(payload.get('playlet') or ''),
+                       private_pick=str(payload.get('private_pick') or ''))
         data = json.loads(raw)
         _remember_keys(data)
         _log('parse ok keys=' + ','.join(_collect_keys(data)) + ' request=' + request_id)
@@ -610,7 +764,8 @@ def _download_worker(payload):
             if not extracted['ok']:
                 raise RuntimeError(extracted['error'])
             reparsed = json.loads(ab.parse(url=extracted['urls'][0], probe=True,
-                                            note=None, playlet='', private_pick=''))
+                                            note=None, playlet=str(payload.get('playlet') or ''),
+                                            private_pick=str(payload.get('private_pick') or '')))
             _remember_keys(reparsed)
             if reparsed.get('error'):
                 raise RuntimeError(str(reparsed['error']))
@@ -664,6 +819,174 @@ def _download_worker(payload):
         STATE['cancel_mode'] = ''
 
 
+def _resume_worker(payload):
+    task_id = str(payload.get('task_id') or '')
+    try:
+        ab = STATE['ab']
+        token = str(payload.get('token') or '')
+        out_dir = str(payload.get('out_dir') or '') or os.path.join(
+            STATE['downloads'], time.strftime('%Y%m%d-%H%M%S') + '-resume')
+        os.makedirs(out_dir, exist_ok=True)
+        existing = []
+        try:
+            existing = [n for n in os.listdir(out_dir) if n != '.job-owner']
+        except OSError:
+            existing = []
+        emit(event='progress', task_id=task_id, done=0, total=0, speed=0, stage='核对原链接与恢复凭据…')
+        raw = ab.video_resume(token, out_dir, _Callback(task_id))
+        data = json.loads(raw) if isinstance(raw, str) else raw
+        if not isinstance(data, dict):
+            raise RuntimeError('恢复结果协议不兼容')
+        if data.get('cancelled'):
+            emit(event='paused', task_id=task_id, data={
+                'error': '已取消', 'cancelled': True, 'task_dir': out_dir,
+                'key': '', 'choice': str(payload.get('choice') or ''),
+                'index': int(payload.get('index') or 0),
+            })
+            return
+        if data.get('error'):
+            emit(event='error', phase='resume', task_id=task_id,
+                 message=str(data.get('error')), restart=bool(data.get('restart')))
+            return
+        key = str(data.get('key') or '')
+        if not key.startswith('parse:'):
+            emit(event='error', phase='resume', task_id=task_id,
+                 message='原版恢复接口未返回可用的解析结果，已保留原文件', restart=False)
+            return
+        if bool(data.get('restart')) and existing:
+            emit(event='error', phase='resume', task_id=task_id, restart=True,
+                 message='原来的缓存无法安全续用，已保留原文件；请选择重新解析并下载到新目录')
+            return
+        choice = data.get('choice')
+        if isinstance(choice, str) and choice:
+            choice_arg = choice
+        elif isinstance(payload.get('choice'), str) and payload.get('choice'):
+            choice_arg = payload.get('choice')
+        else:
+            choice_arg = int(payload.get('index') or 0)
+        with KEYS_LOCK:
+            if key not in STATE['keys']:
+                STATE['keys'].append(key)
+            _pin_task_key_locked(task_id, key)
+        raw = ab.download(key, choice_arg, out_dir, _Callback(task_id),
+                          bool(payload.get('want_subs', True)),
+                          str(payload.get('pick') or ''))
+        result = json.loads(raw)
+        result['task_dir'] = out_dir
+        result['key'] = key
+        result['choice'] = choice_arg if isinstance(choice_arg, str) else str(result.get('choice') or '')
+        result['index'] = int(payload.get('index') or 0)
+        result['resumed'] = True
+        _log('resume finished task=' + task_id + ' fields=' + ','.join(sorted(result.keys())) +
+             ' cancelled=' + str(bool(result.get('cancelled'))))
+        if result.get('cancelled') and STATE['cancel_mode'] == 'pause':
+            emit(event='paused', task_id=task_id, data=result)
+        else:
+            emit(event='download_done', task_id=task_id, data=result)
+    except Exception as e:
+        _log('resume error task=' + task_id + ': ' + traceback.format_exc())
+        emit(event='error', phase='resume', task_id=task_id, message=_error(e), restart=False)
+    finally:
+        STATE['download_busy'] = False
+        STATE['busy'] = bool(STATE['parse_busy'])
+        STATE['cancel'] = False
+        STATE['cancel_mode'] = ''
+
+
+def _clip_prepare_worker(payload):
+    request_id = str(payload.get('request_id') or '')
+    try:
+        ab = STATE['ab']
+        raw = ab.clip_prepare(payload['key'], payload.get('index') if payload.get('index') is not None else 0,
+                              float(payload.get('start') or 0), float(payload.get('end') or 0),
+                              payload['out_dir'], _Callback(request_id))
+        data = json.loads(raw) if isinstance(raw, str) else {'error': '片段接口返回协议不兼容'}
+    except Exception as e:
+        _log('clip_prepare error: ' + traceback.format_exc())
+        data = {'error': _error(e)}
+    emit(event='clip_ready', request_id=request_id, data=data)
+
+
+def _clip_read(payload):
+    args = _validate_args(payload, CLIP_READ_ARGS, 'clip_read')
+    if args['start'] < 0 or args['end'] < args['start']:
+        raise ValueError('片段范围无效')
+    if args['end'] - args['start'] > 2 * 1024 * 1024:
+        raise ValueError('单次片段读取不能超过 2 MiB')
+    ab = STATE['ab']
+    raw = ab.clip_read(args['id'], args['start'], args['end'])
+    if raw is None:
+        raw = b''
+    if isinstance(raw, str):
+        raw = raw.encode('utf-8')
+    if not isinstance(raw, (bytes, bytearray)):
+        raise ValueError('片段接口返回类型不兼容')
+    data = bytes(raw)
+    if len(data) > 2 * 1024 * 1024:
+        raise ValueError('片段接口单次返回超过 2 MiB')
+    return {'ok': True, 'length': len(data), 'data': base64.b64encode(data).decode('ascii')}
+
+
+def _login_sites_metadata():
+    try:
+        from app import site_login, login_check
+        status = {}
+        try:
+            status = site_login.status() or {}
+        except Exception:
+            status = {}
+        sites = []
+        seen = set()
+        for s in site_login.SITES:
+            sites.append({
+                'site': s.key, 'name': s.name, 'url': s.url,
+                'domains': list(s.domains), 'use': s.use or '',
+                'common': s.key in site_login.COMMON,
+                'logged_in': bool(status.get(s.key)),
+            })
+            seen.add(s.key)
+        for key, info in status.items():
+            if key in seen:
+                continue
+            s = site_login.get(key)
+            if s is not None:
+                sites.append({
+                    'site': s.key, 'name': s.name, 'url': s.url,
+                    'domains': list(s.domains), 'use': s.use or '',
+                    'common': False, 'logged_in': True,
+                })
+        return {'ok': True, 'schemaVersion': 1, 'source': 'app.site_login', 'sites': sites}
+    except Exception as e:
+        _log('login_sites metadata fallback: ' + traceback.format_exc())
+        return {'ok': False, 'schemaVersion': 1, 'source': 'unavailable', 'sites': [], 'error': _error(e)}
+
+
+def _runtime_caps():
+    version = ''
+    try:
+        from app import core_update as cu
+        version = str(cu.bundled_version() or cu.current_version(block=False) or '')
+    except Exception:
+        pass
+    sites = _login_sites_metadata()
+    return {
+        'ok': True,
+        'schemaVersion': 1,
+        'protocol': 'ohos-bridge-v1',
+        'coreVersion': version,
+        'whitelist': {
+            'call': sorted(BRIDGE_CALL_WHITELIST),
+            'rpc': sorted(RPC_CALL_WHITELIST),
+        },
+        'parseParams': sorted(PARSE_ARGS.keys()),
+        'downloadParams': sorted(DOWNLOAD_ARGS.keys()),
+        'resume': {'token': True, 'download': True},
+        'clip': {'prepare': True, 'readBase64': True, 'maxChunkBytes': 2097152},
+        'loginSites': sites.get('sites') if sites.get('ok') else [],
+        'loginSitesSource': sites.get('source') if sites.get('ok') else 'unavailable',
+    }
+
+
 def _start_worker(target, arg):
     threading.Thread(target=target, args=(arg,), daemon=True).start()
 
@@ -688,6 +1011,10 @@ def invoke(method, args):
             return _reply(_do_init(payload))
         if method == 'set_speed_limit':
             return _reply(_set_speed_limit(payload))
+        if method == 'login_sites':
+            return _reply(_login_sites_metadata())
+        if method == 'runtime_caps':
+            return _reply(_runtime_caps())
         if method == 'set_proxy':
             raw = str(payload.get('proxy') or '').strip()[:500]
             if raw and not (raw.startswith('http://') or raw.startswith('https://') or raw.startswith('socks')):
@@ -708,6 +1035,10 @@ def invoke(method, args):
                 return _reply({'ok': False, 'error': '内核尚未初始化'})
             if STATE['parse_busy']:
                 return _reply({'ok': False, 'error': '已有任务进行中（解析）'})
+            try:
+                payload = _validate_args(payload, PARSE_ARGS, 'parse')
+            except ValueError as e:
+                return _reply({'ok': False, 'error': _error(e)})
             raw = str(payload.get('url') or '')
             extracted = extract_links_from_text(raw)
             if not extracted['ok']:
@@ -718,6 +1049,7 @@ def invoke(method, args):
             STATE['cancel'] = False
             STATE['cancel_mode'] = ''
             payload['url'] = url
+            payload.setdefault('probe', True)
             _start_worker(_parse_worker, payload)
             return _reply({'ok': True})
         if method in ('download', 'start_download'):
@@ -725,6 +1057,10 @@ def invoke(method, args):
                 return _reply({'ok': False, 'error': '内核尚未初始化'})
             if STATE['download_busy']:
                 return _reply({'ok': False, 'error': '已有任务进行中'})
+            try:
+                payload = _validate_args(payload, DOWNLOAD_ARGS, 'download')
+            except ValueError as e:
+                return _reply({'ok': False, 'error': _error(e)})
             if not str(payload.get('key') or '').startswith('parse:') and not payload.get('reparse_url'):
                 return _reply({'ok': False, 'error': '缺少解析结果'})
             STATE['busy'] = True
@@ -732,6 +1068,79 @@ def invoke(method, args):
             STATE['cancel'] = False
             STATE['cancel_mode'] = ''
             _start_worker(_download_worker, payload)
+            return _reply({'ok': True})
+        if method == 'resume_token':
+            if not STATE['ready']:
+                return _reply({'ok': False, 'error': '内核尚未初始化'})
+            try:
+                args = _validate_args(payload, RESUME_TOKEN_ARGS, 'resume_token')
+            except ValueError as e:
+                return _reply({'ok': False, 'error': _error(e)})
+            ab = STATE.get('ab')
+            fn = getattr(ab, 'video_resume_token', None)
+            if not callable(fn):
+                return _reply({'ok': False, 'error': '当前内核不支持恢复凭据'})
+            token = fn(args['key'], args.get('choice') or '')
+            return _reply({'ok': True, 'token': str(token or '')})
+        if method == 'resume_download':
+            if not STATE['ready']:
+                return _reply({'ok': False, 'error': '内核尚未初始化'})
+            if STATE['download_busy']:
+                return _reply({'ok': False, 'error': '已有任务进行中'})
+            try:
+                payload = _validate_args(payload, RESUME_ARGS, 'resume_download')
+                if not payload.get('token'):
+                    return _reply({'ok': False, 'error': '缺少恢复凭据'})
+            except ValueError as e:
+                return _reply({'ok': False, 'error': _error(e)})
+            STATE['busy'] = True
+            STATE['download_busy'] = True
+            STATE['cancel'] = False
+            STATE['cancel_mode'] = ''
+            _start_worker(_resume_worker, payload)
+            return _reply({'ok': True})
+        if method == 'clip_prepare':
+            if not STATE['ready']:
+                return _reply({'ok': False, 'error': '内核尚未初始化'})
+            try:
+                payload = _validate_args(payload, CLIP_PREPARE_ARGS, 'clip_prepare')
+                if payload['start'] < 0 or payload['end'] <= payload['start']:
+                    raise ValueError('片段范围无效')
+            except ValueError as e:
+                return _reply({'ok': False, 'error': _error(e)})
+            ab = STATE.get('ab')
+            if not callable(getattr(ab, 'clip_prepare', None)):
+                return _reply({'ok': False, 'error': '当前内核不支持片段读取'})
+            STATE['cancel'] = False
+            _start_worker(_clip_prepare_worker, payload)
+            return _reply({'ok': True})
+        if method == 'clip_read':
+            if not STATE['ready']:
+                return _reply({'ok': False, 'error': '内核尚未初始化'})
+            try:
+                return _reply(_clip_read(payload))
+            except Exception as e:
+                return _reply({'ok': False, 'error': _error(e)})
+        if method == 'clip_error':
+            if not STATE['ready']:
+                return _reply({'ok': False, 'error': '内核尚未初始化'})
+            try:
+                args = _validate_args(payload, {'id': ('int', 0, True)}, 'clip_error')
+            except ValueError as e:
+                return _reply({'ok': False, 'error': _error(e)})
+            ab = STATE.get('ab')
+            raw = ab.clip_error(args['id']) if callable(getattr(ab, 'clip_error', None)) else ''
+            return _reply({'ok': True, 'error': str(raw or '')})
+        if method == 'clip_close':
+            if not STATE['ready']:
+                return _reply({'ok': False, 'error': '内核尚未初始化'})
+            try:
+                args = _validate_args(payload, {'id': ('int', 0, True)}, 'clip_close')
+            except ValueError as e:
+                return _reply({'ok': False, 'error': _error(e)})
+            ab = STATE.get('ab')
+            if callable(getattr(ab, 'clip_close', None)):
+                ab.clip_close(args['id'])
             return _reply({'ok': True})
         if method == 'cancel':
             STATE['cancel'] = True
@@ -780,7 +1189,13 @@ def invoke(method, args):
             if not callable(fn):
                 return _reply({'ok': False, 'error': '未知接口'})
             values = payload.get('args') or {}
-            return _reply({'ok': True, 'result': fn(**values) if isinstance(values, dict) else fn(*values)})
+            if not isinstance(values, dict):
+                return _reply({'ok': False, 'error': '接口参数必须是对象'})
+            try:
+                inspect.signature(fn).bind(**values)
+            except (TypeError, ValueError) as e:
+                return _reply({'ok': False, 'error': '参数与接口不兼容: ' + _error(e)})
+            return _reply({'ok': True, 'result': fn(**values)})
         return _reply({'ok': False, 'error': '未知方法'})
     except Exception as e:
         _log(method + ' invoke error: ' + traceback.format_exc())

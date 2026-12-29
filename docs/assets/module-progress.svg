@@ -32,9 +32,9 @@
 <text x="52" y="273" font-size="18" fill="#0F172A" font-weight="600" text-anchor="start">视频下载</text>
 <text x="52" y="292" font-size="11" fill="#94A3B8" font-weight="400" text-anchor="start">Video download</text>
 <rect x="300" y="255" width="540" height="18" rx="9" fill="#E3EAFF"/>
-<rect x="300" y="255" width="270.0" height="18" rx="9" fill="url(#modbar)"/>
-<text x="850" y="274" font-size="20" fill="#4D6BFE" font-weight="700" text-anchor="start">50.0%</text>
-<text x="942" y="269" font-size="13" fill="#334155" font-weight="500" text-anchor="start">实现 5 · 部分 5 · 未实现 5</text>
+<rect x="300" y="255" width="287.8" height="18" rx="9" fill="url(#modbar)"/>
+<text x="850" y="274" font-size="20" fill="#4D6BFE" font-weight="700" text-anchor="start">53.3%</text>
+<text x="942" y="269" font-size="13" fill="#334155" font-weight="500" text-anchor="start">实现 5 · 部分 6 · 未实现 4</text>
 <text x="942" y="288" font-size="12" fill="#64748B" font-weight="400" text-anchor="start">模拟器 完整5 · 部分4 · 未验6</text>
 <line x1="52" y1="306" x2="1228" y2="306" stroke="#E6ECFF"/>
 <text x="52" y="337" font-size="18" fill="#0F172A" font-weight="600" text-anchor="start">网盘下载</text>
@@ -59,7 +59,7 @@
 <rect x="300" y="447" width="225.2" height="18" rx="9" fill="url(#modbar)"/>
 <text x="850" y="466" font-size="20" fill="#4D6BFE" font-weight="700" text-anchor="start">41.7%</text>
 <text x="942" y="461" font-size="13" fill="#334155" font-weight="500" text-anchor="start">实现 0 · 部分 5 · 未实现 1</text>
-<text x="942" y="480" font-size="12" fill="#64748B" font-weight="400" text-anchor="start">模拟器 完整0 · 部分4 · 未验2</text>
+<text x="942" y="480" font-size="12" fill="#64748B" font-weight="400" text-anchor="start">模拟器 完整0 · 部分5 · 未验1</text>
 <line x1="52" y1="498" x2="1228" y2="498" stroke="#E6ECFF"/>
 <text x="52" y="529" font-size="18" fill="#0F172A" font-weight="600" text-anchor="start">下载任务管理</text>
 <text x="52" y="548" font-size="11" fill="#94A3B8" font-weight="400" text-anchor="start">Task queue</text>
@@ -88,9 +88,9 @@
 <text x="52" y="721" font-size="18" fill="#0F172A" font-weight="600" text-anchor="start">FFmpeg 与媒体处理</text>
 <text x="52" y="740" font-size="11" fill="#94A3B8" font-weight="400" text-anchor="start">Media pipeline</text>
 <rect x="300" y="703" width="540" height="18" rx="9" fill="#E3EAFF"/>
-<rect x="300" y="703" width="250.6" height="18" rx="9" fill="url(#modbar)"/>
-<text x="850" y="722" font-size="20" fill="#4D6BFE" font-weight="700" text-anchor="start">46.4%</text>
-<text x="942" y="717" font-size="13" fill="#334155" font-weight="500" text-anchor="start">实现 5 · 部分 3 · 未实现 6</text>
+<rect x="300" y="703" width="270.0" height="18" rx="9" fill="url(#modbar)"/>
+<text x="850" y="722" font-size="20" fill="#4D6BFE" font-weight="700" text-anchor="start">50.0%</text>
+<text x="942" y="717" font-size="13" fill="#334155" font-weight="500" text-anchor="start">实现 5 · 部分 4 · 未实现 5</text>
 <text x="942" y="736" font-size="12" fill="#64748B" font-weight="400" text-anchor="start">模拟器 完整4 · 部分1 · 未验9</text>
 <line x1="52" y1="754" x2="1228" y2="754" stroke="#E6ECFF"/>
 <text x="52" y="785" font-size="18" fill="#0F172A" font-weight="600" text-anchor="start">设置与个性化</text>
@@ -110,5 +110,5 @@
 <text x="942" y="864" font-size="12" fill="#64748B" font-weight="400" text-anchor="start">模拟器 完整1 · 部分2 · 未验9</text>
 <line x1="52" y1="882" x2="1228" y2="882" stroke="#E6ECFF"/>
 <text x="52" y="919" font-size="12" fill="#64748B" font-weight="400" text-anchor="start">计划内 89 项（不含 4 项暂缓）· 真实证据分级统计，模拟器通过 ≠ 真机通过</text>
-<text x="1228" y="939" font-size="12" fill="#64748B" font-weight="400" text-anchor="end">自动生成 · 2026-12-29 · docs/porting_status.json</text>
+<text x="1228" y="939" font-size="12" fill="#64748B" font-weight="400" text-anchor="end">自动生成 · 2026-12-30 · docs/porting_status.json</text>
 </svg>

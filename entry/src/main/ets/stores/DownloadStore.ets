@@ -37,6 +37,8 @@ interface RawTask {
   optionTag?: string;
   choice?: string;
   outDir?: string;
+  resumeToken?: string;
+  resumeMode?: string;
 }
 
 function firstPath(path: string): string {
@@ -116,7 +118,9 @@ function normalize(raw: RawTask, index: number): DownloadTask {
     optionIndex: raw.optionIndex ?? 0,
     optionTag: raw.optionTag ?? '',
     choice: raw.choice ?? '',
-    outDir: raw.outDir ?? ''
+    outDir: raw.outDir ?? '',
+    resumeToken: raw.resumeToken ?? '',
+    resumeMode: raw.resumeMode ?? ''
   };
 }
 
@@ -149,7 +153,9 @@ function applyPatch(task: DownloadTask, patch: DownloadTaskPatch): DownloadTask 
     optionIndex: patch.optionIndex ?? task.optionIndex,
     optionTag: patch.optionTag ?? task.optionTag,
     choice: patch.choice ?? task.choice,
-    outDir: patch.outDir ?? task.outDir
+    outDir: patch.outDir ?? task.outDir,
+    resumeToken: patch.resumeToken ?? task.resumeToken ?? '',
+    resumeMode: patch.resumeMode ?? task.resumeMode ?? ''
   };
 }
 

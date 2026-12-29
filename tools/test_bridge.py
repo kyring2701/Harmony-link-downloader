@@ -81,6 +81,47 @@ def fake_rpc_fail():
     raise RuntimeError("rpc boom")
 
 
+def fake_resume_token(key, choice):
+    seen["resume_token"] = (key, choice)
+    if key == "parse:demo" and choice == "choice-video":
+        return json.dumps([1, 42, "sig", "fmt"])
+    return ""
+
+
+def fake_video_resume(token, out_dir, cb):
+    seen["video_resume"] = (token, out_dir)
+    if token == "restart":
+        return json.dumps({"key": "parse:resumed", "choice": "choice-video", "restart": True})
+    if token == "bad":
+        return json.dumps({"error": "找不到对应的解析记录"})
+    cb.on_progress(0, 0, 0, "核对原链接与恢复凭据…")
+    return json.dumps({"key": "parse:resumed", "choice": "choice-video", "restart": False})
+
+
+def fake_clip_prepare(key, index, start, end, out_dir, cb):
+    seen["clip_prepare"] = (key, index, start, end, out_dir)
+    return json.dumps({
+        "title": "Demo", "tag": "t", "index": 1, "choice": "choice-video",
+        "ext": "mp4", "note": "n", "cover": False,
+        "streams": [{"kind": "video", "id": 7, "size": 12}],
+    })
+
+
+def fake_clip_read(n, start, end):
+    seen["clip_read"] = (n, start, end)
+    if n == 9:
+        raise RuntimeError("clip read failed")
+    return b"abc123"[start:end]
+
+
+def fake_clip_error(n):
+    return json.dumps({"error": "net down", "whole": False})
+
+
+def fake_clip_close(n):
+    seen.setdefault("clip_close", []).append(n)
+
+
 def make_fake_ab():
     ab = types.ModuleType("android_bridge")
     ab.parse = fake_parse
@@ -95,12 +136,37 @@ def make_fake_ab():
     ab.rpc_echo = fake_rpc_echo
     ab.rpc_slow = fake_rpc_slow
     ab.rpc_fail = fake_rpc_fail
+    ab.video_resume_token = fake_resume_token
+    ab.video_resume = fake_video_resume
+    ab.clip_prepare = fake_clip_prepare
+    ab.clip_read = fake_clip_read
+    ab.clip_error = fake_clip_error
+    ab.clip_close = fake_clip_close
     return ab
+
+
+class FakeSite:
+    def __init__(self, key, name, url, domains, use=""):
+        self.key, self.name, self.url = key, name, url
+        self.domains, self.use = domains, use
 
 
 def load_bridge():
     sys.modules["android_bridge"] = make_fake_ab()
-    sys.modules["app"] = types.SimpleNamespace(branding=types.SimpleNamespace(VERSION="test"))
+    site_login = types.SimpleNamespace(
+        SITES=[FakeSite("bili", "Bilibili", "https://passport.bilibili.com", ["bilibili.com"], "video"),
+               FakeSite("pixiv", "Pixiv", "https://accounts.pixiv.net", ["pixiv.net"], "gallery")],
+        COMMON={"bili"},
+        status=lambda: {"bili": True},
+        get=lambda key: next((s for s in site_login.SITES if s.key == key), None),
+    )
+    sys.modules["app"] = types.SimpleNamespace(
+        branding=types.SimpleNamespace(VERSION="test"),
+        site_login=site_login,
+        login_check=types.SimpleNamespace(),
+    )
+    sys.modules["app.site_login"] = site_login
+    sys.modules["app.login_check"] = sys.modules["app"].login_check
     spec = importlib.util.spec_from_file_location("bridge_under_test", ROOT / "python/bridge.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -302,6 +368,93 @@ def main():
         assert invoke(bridge, "release_keys")["pinned"] == 1
         assert bridge.STATE["keys"] == ["parse:three"]
         assert invoke(bridge, "unpin_task_key", {"task_id": "t-rep2"}) == {"ok": True}
+        checks += 1
+        # R5: resume token / true-resume worker / explicit resume errors and validation.
+        assert invoke(bridge, "resume_token", {"choice": "choice-video"})["ok"] is False
+        assert invoke(bridge, "resume_token", {"key": "parse:demo", "extra": 1})["ok"] is False
+        token_reply = invoke(bridge, "resume_token", {"key": "parse:demo", "choice": "choice-video"})
+        assert token_reply == {"ok": True, "token": '[1, 42, "sig", "fmt"]'}, token_reply
+        assert seen["resume_token"] == ("parse:demo", "choice-video")
+        assert invoke(bridge, "resume_token", {"key": "parse:demo", "choice": "other"})["token"] == ""
+        checks += 1
+        assert invoke(bridge, "resume_download", {})["ok"] is False
+        assert invoke(bridge, "resume_download", {"token": "bad", "bogus": True})["ok"] is False
+        assert invoke(bridge, "resume_download", {"token": "bad", "task_id": "t-bad"})["ok"] is True
+        bad_resume = wait_event(bridge, "error")
+        assert bad_resume["phase"] == "resume" and bad_resume["task_id"] == "t-bad"
+        assert "找不到对应的解析记录" in bad_resume["message"] and bad_resume["restart"] is False
+        checks += 1
+        resume_dir = pathlib.Path(tmp) / "resume-real"
+        resume_dir.mkdir(parents=True)
+        (resume_dir / "existing.part").write_bytes(b"x")
+        assert invoke(bridge, "resume_download", {
+            "token": "restart", "out_dir": str(resume_dir), "task_id": "t-restart-err"
+        })["ok"] is True
+        restart_err = wait_event(bridge, "error")
+        assert restart_err["phase"] == "resume" and restart_err["restart"] is True
+        assert "保留原文件" in restart_err["message"], restart_err
+        assert (resume_dir / "existing.part").read_bytes() == b"x"
+        checks += 1
+        resume_ok_dir = pathlib.Path(tmp) / "resume-ok"
+        assert invoke(bridge, "resume_download", {
+            "token": "tok", "out_dir": str(resume_ok_dir), "task_id": "t-resume",
+            "want_subs": False, "choice": "choice-video", "index": 1,
+        })["ok"] is True
+        resumed = wait_event(bridge, "download_done")
+        assert resumed["task_id"] == "t-resume" and resumed["data"]["resumed"] is True
+        assert resumed["data"]["key"] == "parse:resumed" and resumed["data"]["choice"] == "choice-video"
+        assert seen["video_resume"] == ("tok", str(resume_ok_dir))
+        assert seen["download"][0] == "parse:resumed" and resumed["data"]["task_dir"] == str(resume_ok_dir)
+        assert "parse:resumed" in bridge.STATE["keys"] and bridge.STATE["pins"].get("t-resume") == "parse:resumed"
+        assert invoke(bridge, "unpin_task_key", {"task_id": "t-resume"}) == {"ok": True}
+        checks += 1
+        # R5: clip lifecycle over the whitelisted JSON bridge, with bounded Base64 reads.
+        assert invoke(bridge, "clip_prepare", {"key": "parse:resumed"})["ok"] is False
+        clip_ack = invoke(bridge, "clip_prepare", {
+            "key": "parse:resumed", "index": "choice-video", "start": 1.5, "end": 8,
+            "out_dir": str(pathlib.Path(tmp) / "clip"), "request_id": "clip-1"
+        })
+        assert clip_ack == {"ok": True}, clip_ack
+        clip_ev = wait_event(bridge, "clip_ready")
+        assert clip_ev["request_id"] == "clip-1" and clip_ev["data"]["streams"][0]["id"] == 7
+        assert seen["clip_prepare"][1] == "choice-video" and seen["clip_prepare"][2:4] == (1.5, 8.0)
+        checks += 1
+        assert invoke(bridge, "clip_read", {"id": 7, "start": 0, "end": 3}) == {
+            "ok": True, "length": 3, "data": "YWJj"}
+        assert invoke(bridge, "clip_read", {"id": 7, "start": 3, "end": 1})["ok"] is False
+        assert invoke(bridge, "clip_read", {"id": 7, "start": 0, "end": 2 * 1024 * 1024 + 1})["ok"] is False
+        bad_read = invoke(bridge, "clip_read", {"id": 9, "start": 0, "end": 2})
+        assert bad_read["ok"] is False and "clip read failed" in bad_read["error"], bad_read
+        err_reply = invoke(bridge, "clip_error", {"id": 7})
+        assert err_reply["ok"] is True and json.loads(err_reply["error"])["whole"] is False
+        assert invoke(bridge, "clip_close", {"id": 7}) == {"ok": True} and seen["clip_close"] == [7]
+        checks += 1
+        # R5: site login metadata comes from app.site_login, with no cookie values.
+        sites = invoke(bridge, "login_sites")
+        assert sites["ok"] is True and sites["schemaVersion"] == 1 and sites["source"] == "app.site_login"
+        assert [s["site"] for s in sites["sites"]] == ["bili", "pixiv"]
+        bili = sites["sites"][0]
+        assert bili["common"] is True and bili["logged_in"] is True and bili["domains"] == ["bilibili.com"]
+        assert sites["sites"][1]["common"] is False and sites["sites"][1]["logged_in"] is False
+        checks += 1
+        caps = invoke(bridge, "runtime_caps")
+        assert caps["ok"] is True and caps["schemaVersion"] == 1 and caps["protocol"] == "ohos-bridge-v1"
+        assert "video_resume_token" in caps["whitelist"]["call"]
+        assert all(n in caps["whitelist"]["rpc"] for n in ("cookies_import", "save_bilibili_cookies"))
+        assert {"playlet", "private_pick"} <= set(caps["parseParams"])
+        assert {"playlet", "private_pick", "choice", "tag", "reparse_url"} <= set(caps["downloadParams"])
+        assert caps["resume"] == {"token": True, "download": True}
+        assert caps["clip"] == {"prepare": True, "readBase64": True, "maxChunkBytes": 2097152}
+        assert len(caps["loginSites"]) == 2 and caps["loginSitesSource"] == "app.site_login"
+        checks += 1
+        # R5: runtime zip ships the upstream site_login module (and current bridge).
+        import zipfile
+        with zipfile.ZipFile(ROOT / "entry/src/main/resources/rawfile/python312.zip") as z:
+            names = set(z.namelist())
+            assert "lib/python3.12/site-packages/app/site_login.py" in names
+            assert ("lib/python3.12/site-packages/bridge.py" in names)
+            assert z.read("lib/python3.12/site-packages/app/site_login.py") == (
+                ROOT / "app/site_login.py").read_bytes()
         checks += 1
     print(f"OK: bridge contract checks passed ({checks})")
 

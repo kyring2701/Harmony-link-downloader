@@ -40,13 +40,17 @@ export class PanBridge {
     return pan.init(dataDir, downloadDir, version, accountKeyHex);
   }
 
-  invoke(method: string, params: Object, timeoutMs: number = 30000): Promise<Object> {
+  invoke(method: string, params: Object, timeoutMs: number = 30000,
+    onRequestId?: (requestId: number) => void): Promise<Object> {
     return new Promise<Object>((resolve, reject) => {
       if (!this.ready && method !== 'ping') {
         reject(new Error('网盘服务尚未就绪'));
         return;
       }
       const id = this.seq++;
+      if (onRequestId !== undefined) {
+        onRequestId(id);
+      }
       const req: PanWireRequest = { id: id, method: method, params: params };
       const err = pan.invoke(JSON.stringify(req));
       if (err.length > 0) {
@@ -61,6 +65,15 @@ export class PanBridge {
       }, timeoutMs);
       this.pending.set(id, { resolve: resolve, reject: reject, timer: timer });
     });
+  }
+
+  /** 原版无回复命令（例如按请求号 cancel）：以 id=0 发送，不占用待回复表。 */
+  notify(method: string, params: Object): void {
+    if (!this.ready) {
+      return;
+    }
+    const req: PanWireRequest = { id: 0, method: method, params: params };
+    pan.invoke(JSON.stringify(req));
   }
 
   /** 拉取并分发一批原版事件/回复；返回本次处理的行数。 */

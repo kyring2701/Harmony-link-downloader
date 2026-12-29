@@ -11,6 +11,12 @@ export interface OptionItem {
   streams?: number;
   direct?: boolean;
   save?: string;
+  format?: string;
+  convert?: string;
+  limit?: number;
+  video_order?: number;
+  /** 原版新增字段原样保留（仅 JSON 值），不因归一化丢失。 */
+  extra?: Record<string, Object>;
 }
 
 export interface ExtractResult {
@@ -38,6 +44,8 @@ export interface VideoInfo {
   danmaku?: boolean;
   images?: Object[];
   series_url?: string;
+  /** 原版后续新增的顶层/视频字段原样保留，UI 可按需读取。 */
+  extra?: Record<string, Object>;
 }
 
 export interface CollectionInfo {
@@ -139,6 +147,8 @@ export interface PortEvent {
   event: string;
   data?: PortData;
   message?: string;
+  code?: string;
+  restart?: boolean;
   done?: number;
   total?: number;
   speed?: number;
@@ -158,6 +168,43 @@ export interface PollReply {
 export interface Ack {
   ok: boolean;
   error?: string;
+}
+
+export interface ResumeTokenReply {
+  ok: boolean;
+  token?: string;
+  error?: string;
+}
+
+export interface ClipReadReply {
+  ok: boolean;
+  length?: number;
+  data?: string;
+  error?: string;
+}
+
+export interface RuntimeCapsReply {
+  ok?: boolean;
+  schemaVersion?: number;
+  protocol?: string;
+  coreVersion?: string;
+  whitelist?: Record<string, string[]>;
+  parseParams?: string[];
+  downloadParams?: string[];
+  resume?: Record<string, boolean>;
+  clip?: Record<string, Object>;
+  loginSites?: SiteMeta[];
+  loginSitesSource?: string;
+}
+
+export interface SiteMeta {
+  site: string;
+  name: string;
+  url: string;
+  domains: string[];
+  use?: string;
+  common?: boolean;
+  logged_in?: boolean;
 }
 
 export interface CallReply {

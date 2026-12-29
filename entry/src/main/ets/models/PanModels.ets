@@ -216,6 +216,24 @@ export interface PanAddTasksParams {
   repeatBatch: string;
 }
 
+export interface PanStageNote {
+  text: string;
+  warn: boolean;
+  login: boolean;
+}
+
+export interface PanStageNoteParams {
+  sessionId: string;
+  sizes: number[];
+  folders: number;
+}
+
+export interface PanManyIdsParams {
+  ids: string[];
+  provider?: string;
+  loginId?: string;
+}
+
 /** Go 迅雷网页请求事件（字段与原版 XunleiRequest 白名单一致）。 */
 export interface PanXunleiWeb {
   id: string;

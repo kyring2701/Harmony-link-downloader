@@ -26,9 +26,21 @@ PYTHON_CONTRACT = {
     "set_connections": ("android_bridge", "set_connections(n)"),
     "set_codec_pref": ("android_bridge", "set_codec_pref(pref)"),
     "parse": ("android_bridge", "parse(url, probe=True, note=None, playlet='', private_pick='')"),
+    "extract_urls": ("android_bridge", "extract_urls(text)"),
+    "unwrap_links": ("android_bridge", "unwrap_links(text)"),
+    "no_link_reason": ("android_bridge", "no_link_reason(text)"),
     "download": ("android_bridge", "download(key, index, out_dir, callback, want_subs=True, pick='')"),
     "collection_entries": ("android_bridge", "collection_entries(key)"),
     "collection_more": ("android_bridge", "collection_more(key, source, cursor, urls)"),
+    "collection_switch": ("android_bridge", "collection_switch(key, source)"),
+    "gallery_name": ("android_bridge", "gallery_name(key, name)"),
+    "pixiv_verify_private": ("android_bridge", "pixiv_verify_private(key, source)"),
+    "video_resume_token": ("android_bridge", "video_resume_token(key, choice)"),
+    "video_resume": ("android_bridge", "video_resume(token, out_dir, callback)"),
+    "clip_prepare": ("android_bridge", "clip_prepare(key, index, start, end, out_dir, callback)"),
+    "clip_read": ("android_bridge", "clip_read(n, start, end)"),
+    "clip_error": ("android_bridge", "clip_error(n)"),
+    "clip_close": ("android_bridge", "clip_close(n)"),
     "cover": ("android_bridge", "cover(key, out_dir, callback=None)"),
     "history_add": ("android_bridge", "history_add(key, index, uri, size, suffix='', outputs='')"),
     "history_list": ("android_bridge", "history_list(search='', section=-1, limit=500)"),
@@ -70,6 +82,8 @@ PYTHON_CONTRACT = {
     "login_test": ("android_bridge", "login_test(site)"),
     "cookies_preview": ("android_bridge", "cookies_preview(text)"),
     "cookies_accept": ("android_bridge", "cookies_accept(text, selected)"),
+    "cookies_import": ("android_bridge", "cookies_import(src_path)"),
+    "save_bilibili_cookies": ("android_bridge", "save_bilibili_cookies(cookie_header)"),
     "danmaku_prepare": ("android_bridge", "danmaku_prepare(key, index, out_dir, start=0.0, end=0.0, area=75, callback=None)"),
     "DownloadManager._build_opts": ("app.core.manager", "DownloadManager._build_opts(self, task, logger)"),
     "DownloadManager._extract_audio": ("app.core.manager", "DownloadManager._extract_audio(self, task, source)"),
@@ -460,6 +474,7 @@ def scan_arkts_calls(root):
         for m in re.finditer(r"invoke\(\s*['\"]rpc['\"]\s*,\s*['\"]", text):
             pass
         rpc_calls |= set(re.findall(r"submit\([^,]+,\s*['\"]([\w]+)['\"]", text))
+        rpc_calls |= set(re.findall(r"callRpcTopic\([^,]+,\s*['\"]([\w]+)['\"]", text))
         rpc_calls |= set(re.findall(r"rpcSubmit\(\s*['\"]([\w]+)['\"]", text))
         go_calls |= set(re.findall(r"\.call\(\s*['\"]([\w]+)['\"]", text))
         go_calls |= set(re.findall(r"callGo\(\s*['\"]([\w]+)['\"]", text))
@@ -504,7 +519,9 @@ def build_manifest(root):
                     "pagination": cap(True, py["ok"], True, True, True, ["collection_more", "history_list", "parse_list"]),
                     "subtitles": cap(True, py["ok"], True, True, True, ["_download_subs"]),
                     "comments": cap(True, py["ok"], True, True, True, ["comments_fetch", "comments_status", "comments_cancel", "danmaku_prepare", "cover"]),
-                    "login": cap(True, py["ok"], True, True, True, ["qr_start", "qr_poll", "bili_status", "bili_logout", "save_bilibili_cookies", "site_cookies_save", "cookies_status", "cookies_clear", "logins_check", "login_test", "cookies_preview", "cookies_accept"]),
+                    "login": cap(True, py["ok"], True, True, True, ["qr_start", "qr_poll", "bili_status", "bili_logout", "save_bilibili_cookies", "site_cookies_save", "cookies_status", "cookies_clear", "logins_check", "login_test", "cookies_preview", "cookies_accept", "cookies_import"]),
+                    "resume": cap(True, py["ok"], True, True, True, ["video_resume_token", "video_resume"]),
+                    "clip": cap(True, py["ok"], True, True, True, ["clip_prepare", "clip_read", "clip_error", "clip_close"]),
                     "historyManage": cap(True, py["ok"], True, True, True, ["history_rename", "history_move", "history_delete_selected", "parse_rename", "parse_move", "section_create", "section_delete"]),
                     "coreInfo": cap(True, py["ok"], True, True, True, ["core_info", "core_latest", "core_reset", "app_check", "help_json"]),
                     "loginQr": cap(True, py["ok"], True, True, True, ["qr_start", "qr_poll"]),

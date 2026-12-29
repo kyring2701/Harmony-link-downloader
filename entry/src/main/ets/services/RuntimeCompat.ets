@@ -61,19 +61,21 @@ export interface PanProgressNormalize {
 
 interface RawOption {
   choice?: Object; label?: Object; tag?: Object; kind?: Object; size?: Object; res?: Object;
-  preview?: Object; streams?: Object; direct?: Object; save?: Object;
+  preview?: Object; streams?: Object; direct?: Object; save?: Object; format?: Object;
+  convert?: Object; limit?: Object; video_order?: Object;
 }
 
 interface RawVideo {
-  key?: Object; title?: Object; platform?: Object; uploader?: Object; duration?: Object;
-  url?: Object; thumbnail?: Object; notice?: Object; gallery?: Object; novel?: Object;
-  subs?: Object; options?: Object; collection?: Object;
+  key?: Object; title?: Object; platform?: Object; extractor?: Object; uploader?: Object;
+  duration?: Object; url?: Object; thumbnail?: Object; notice?: Object; gallery?: Object;
+  novel?: Object; subs?: Object; options?: Object; collection?: Object;
+  comment_count?: Object; danmaku?: Object; images?: Object; series_url?: Object;
 }
 
 interface RawParse extends RawVideo {
   error?: Object; body?: Object; act?: Object; videos?: Object; playlist?: Object;
   files?: Object; task_dir?: Object; note?: Object; cancelled?: Object; tag?: Object;
-  index?: Object; choice?: Object;
+  index?: Object; choice?: Object; resumed?: Object;
 }
 
 interface RawSub { path?: Object; lang?: Object; name?: Object; ext?: Object; title?: Object; }
@@ -82,7 +84,7 @@ interface RawPollReply { ok?: Object; error?: Object; events?: Object; }
 interface RawEvent {
   event?: Object; data?: Object; message?: Object; done?: Object; total?: Object;
   speed?: Object; stage?: Object; task_id?: Object; request_id?: Object; url?: Object;
-  phase?: Object;
+  phase?: Object; code?: Object; restart?: Object;
 }
 
 interface RawCollection { key?: Object; kind?: Object; title?: Object; current?: Object; count?: Object; pos?: Object; }
@@ -167,6 +169,51 @@ function asStringArray(v: Object | null | undefined): string[] {
 }
 
 /** 选项结构转换：未知 kind/新清晰度/新普通格式原样保留；仅有坏类型的可选字段时降级并告警。 */
+const OPTION_KNOWN_KEYS: string[] = [
+  'choice', 'label', 'tag', 'kind', 'size', 'res', 'preview', 'streams', 'direct', 'save',
+  'format', 'convert', 'limit', 'video_order'
+];
+const VIDEO_KNOWN_KEYS: string[] = [
+  'key', 'title', 'platform', 'extractor', 'uploader', 'duration', 'url', 'thumbnail', 'notice',
+  'gallery', 'novel', 'subs', 'options', 'collection', 'comment_count', 'danmaku', 'images',
+  'series_url', 'extra'
+];
+const PARSE_KNOWN_KEYS: string[] = VIDEO_KNOWN_KEYS.concat([
+  'error', 'body', 'act', 'videos', 'playlist', 'files', 'task_dir', 'note', 'cancelled', 'tag',
+  'index', 'choice', 'resumed'
+]);
+
+/** 保留原版新增/未知字段（JSON 可序列化值），不参与业务判断也不丢弃。 */
+function copyUnknownFields(raw: Object, known: string[]): Record<string, Object> | undefined {
+  const src = raw as Record<string, Object>;
+  const keys = Object.keys(src);
+  const out: Record<string, Object> = {};
+  let count = 0;
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    if (known.indexOf(key) < 0) {
+      out[key] = src[key];
+      count++;
+    }
+  }
+  return count > 0 ? out : undefined;
+}
+
+function copyObjectArray(v: Object | null | undefined): Object[] | undefined {
+  if (!Array.isArray(v)) {
+    return undefined;
+  }
+  const arr = v as Object[];
+  const out: Object[] = [];
+  for (let i = 0; i < arr.length; i++) {
+    const item = arr[i];
+    if (item !== null && item !== undefined && typeof item === 'object') {
+      out.push(item);
+    }
+  }
+  return out;
+}
+
 function normalizeOption(raw: Object | null | undefined, index: number, warnings: string[]): OptionItem | null {
   if (!isObj(raw)) {
     throw new Error('解析结果不兼容: options 第 ' + (index + 1).toString() + ' 项必须是对象');
@@ -213,6 +260,22 @@ function normalizeOption(raw: Object | null | undefined, index: number, warnings
   }
   if (typeof r.save === 'string') {
     o.save = r.save as string;
+  }
+  if (typeof r.format === 'string') {
+    o.format = r.format as string;
+  }
+  if (typeof r.convert === 'string') {
+    o.convert = r.convert as string;
+  }
+  if (typeof r.limit === 'number' && isFinite(r.limit as number)) {
+    o.limit = r.limit as number;
+  }
+  if (typeof r.video_order === 'number' && isFinite(r.video_order as number)) {
+    o.video_order = r.video_order as number;
+  }
+  const extraOpt = copyUnknownFields(raw as Object, OPTION_KNOWN_KEYS);
+  if (extraOpt !== undefined) {
+    o.extra = extraOpt;
   }
   return o;
 }
@@ -306,6 +369,9 @@ function normalizeVideo(raw: Object | null | undefined, warnings: string[]): Vid
   }
   out.title = title;
   out.platform = asString(r.platform, '');
+  if (typeof r.extractor === 'string') {
+    out.extractor = r.extractor as string;
+  }
   out.uploader = asString(r.uploader, '');
   out.duration = asNumber(r.duration, 0);
   out.url = asString(r.url, '');
@@ -315,6 +381,19 @@ function normalizeVideo(raw: Object | null | undefined, warnings: string[]): Vid
   out.novel = asString(r.novel, '');
   out.subs = asStringArray(r.subs);
   out.collection = normalizeCollection(r.collection);
+  if (typeof r.comment_count === 'number' && isFinite(r.comment_count as number)) {
+    out.comment_count = r.comment_count as number;
+  }
+  if (typeof r.danmaku === 'boolean') {
+    out.danmaku = r.danmaku as boolean;
+  }
+  const images = copyObjectArray(r.images);
+  if (images !== undefined) {
+    out.images = images;
+  }
+  if (typeof r.series_url === 'string') {
+    out.series_url = r.series_url as string;
+  }
   if (r.options !== undefined && r.options !== null) {
     if (!Array.isArray(r.options)) {
       throw new Error('解析结果不兼容: options 必须是数组');
@@ -330,6 +409,10 @@ function normalizeVideo(raw: Object | null | undefined, warnings: string[]): Vid
     out.options = opts;
   } else {
     out.options = [];
+  }
+  const extraVideo = copyUnknownFields(raw as Object, VIDEO_KNOWN_KEYS);
+  if (extraVideo !== undefined) {
+    out.extra = extraVideo;
   }
   return out;
 }
@@ -398,6 +481,19 @@ export function normalizePythonParse(raw: Object | null | undefined): PythonPars
     out.tag = asString(r.tag, '');
     out.index = asNumber(r.index, 0);
     out.choice = asString(r.choice, '');
+    if (r.resumed === true) {
+      out.extra = out.extra ?? {};
+      out.extra['resumed'] = true;
+    }
+    const topExtra = copyUnknownFields(raw as Object, PARSE_KNOWN_KEYS);
+    if (topExtra !== undefined) {
+      const merged: Record<string, Object> = out.extra ?? {};
+      const keys = Object.keys(topExtra);
+      for (let i = 0; i < keys.length; i++) {
+        merged[keys[i]] = topExtra[keys[i]];
+      }
+      out.extra = merged;
+    }
     return { valid: true, error: '', data: out, warnings: warnings };
   } catch (e) {
     const err = e as Error;
@@ -459,6 +555,10 @@ function normalizeDownloadData(raw: Object | null | undefined, warnings: string[
   out.tag = asString(r.tag, '');
   out.index = asNumber(r.index, 0);
   out.choice = asString(r.choice, '');
+  const extraDownload = copyUnknownFields(raw as Object, PARSE_KNOWN_KEYS);
+  if (extraDownload !== undefined) {
+    out.extra = extraDownload;
+  }
   return out;
 }
 
@@ -506,6 +606,12 @@ export function normalizePythonEvent(raw: Object | null | undefined): PythonEven
     }
     if (r.phase !== undefined && r.phase !== null && typeof r.phase === 'string') {
       ev.phase = r.phase as string;
+    }
+    if (r.code !== undefined && r.code !== null && typeof r.code === 'string') {
+      ev.code = r.code as string;
+    }
+    if (typeof r.restart === 'boolean') {
+      ev.restart = r.restart as boolean;
     }
     const numeric: string[] = ['done', 'total', 'speed'];
     for (let i = 0; i < numeric.length; i++) {

@@ -9,10 +9,10 @@ import {
   PanOpenShareParams, PanProgressData, PanProgressItem, PanQRPoll, PanQRView,
   PanRemovalReport, PanSettings, PanShareLink, PanTaskView, PanTasksData,
   PanXunleiWeb, PanLoginTokenParams, PanListTreeParams, PanXunleiReplyParams, PanCaptchaItem,
-  PanSaveSettingsParams
+  PanSaveSettingsParams, PanStageNote, PanStageNoteParams, PanManyIdsParams
 } from '../models/PanModels';
 import { PanBridge } from './PanBridge';
-import { normalizePanTask, shouldAcceptGoProgress } from './TaskCompat';
+import { TaskBoundary, normalizePanTask, shouldAcceptGoProgress } from './TaskCompat';
 import { Capabilities } from './Capabilities';
 import { AssetKeyAccess, resolveMasterKey } from './AssetKeyPolicy';
 import {
@@ -410,12 +410,39 @@ export class PanService {
     return this.bridge.invoke(method, params, timeoutMs);
   }
 
+  /** 可取消调用：返回 Promise 的同时通过 onRequestId 暴露原版请求号。 */
+  callCancelable(method: string, params: Object, timeoutMs: number,
+    onRequestId: (requestId: number) => void): Promise<Object> {
+    return this.bridge.invoke(method, params, timeoutMs, onRequestId);
+  }
+
+  /** 原版 cancel：按请求号终止仍在进行的分享读取/目录请求。 */
+  cancelRequest(requestId: number): void {
+    if (!this.ready || requestId <= 0) {
+      return;
+    }
+    const p: Record<string, number> = { 'request': requestId };
+    this.bridge.notify('cancel', p);
+  }
+
   taskList(): PanTaskView[] {
     const out: PanTaskView[] = [];
     for (const task of this.tasks.values()) {
       out.push(task);
     }
     out.sort((a: PanTaskView, b: PanTaskView) => b.createdAt - a.createdAt);
+    return out;
+  }
+
+  /** Go 任务统一边界视图（大小/速度/可执行动作与 Python 任务同形）。 */
+  taskBoundaries(): TaskBoundary[] {
+    const out: TaskBoundary[] = [];
+    for (const task of this.tasks.values()) {
+      const norm = normalizePanTask(task);
+      if (norm.boundary !== null) {
+        out.push(norm.boundary);
+      }
+    }
     return out;
   }
 
@@ -484,6 +511,28 @@ export class PanService {
     return normalizePanEntries(await this.call('listTree', p, 45000));
   }
 
+  /** 原版分享下载提醒；登录过期/需临时转存时返回明确文案，供界面在加入任务前展示。 */
+  async downloadNote(sessionId: string): Promise<string> {
+    if (sessionId.length === 0) {
+      return '';
+    }
+    const p: PanSessionParams = { sessionId: sessionId };
+    const res = await this.call('downloadNote', p, 20000);
+    return typeof res === 'string' ? res as string : '';
+  }
+
+  /** 原版加入任务前的空间/转存提醒（ShareStageNote，不重复实现云端空间判断）。 */
+  async stageNote(sessionId: string, sizes: number[], folders: number): Promise<PanStageNote> {
+    const p: PanStageNoteParams = { sessionId: sessionId, sizes: sizes, folders: folders };
+    const raw = await this.call('stageNote', p, 30000);
+    const r = raw as Object as Record<string, Object>;
+    return {
+      text: typeof r['text'] === 'string' ? r['text'] as string : '',
+      warn: r['warn'] === true,
+      login: r['login'] === true
+    };
+  }
+
   async loginToken(provider: string, token: string): Promise<PanAccount> {
     this.assertProviderOpen(provider);
     const p: PanLoginTokenParams = { provider: provider, token: token };
@@ -529,6 +578,28 @@ export class PanService {
   async resumeTask(id: string): Promise<void> {
     const p: PanIdParams = { id: id };
     await this.call('resume', p, 10000);
+  }
+
+  /** 原版批量暂停（队列/重登交接场景共用协议）。 */
+  async pauseTasks(ids: string[]): Promise<void> {
+    if (ids.length === 0) {
+      return;
+    }
+    const p: PanManyIdsParams = { ids: ids };
+    await this.call('pauseMany', p, 15000);
+  }
+
+  /** 原版批量恢复；登录后交接只允许本次登录回执的 loginId 继续。 */
+  async resumeTasks(ids: string[], provider: string = '', loginId: string = ''): Promise<void> {
+    if (ids.length === 0) {
+      return;
+    }
+    const p: PanManyIdsParams = { ids: ids };
+    if (provider.length > 0 && loginId.length > 0) {
+      p.provider = provider;
+      p.loginId = loginId;
+    }
+    await this.call('resumeMany', p, 15000);
   }
 
   async removeTasks(ids: string[], deleteFile: boolean): Promise<PanRemovalReport> {

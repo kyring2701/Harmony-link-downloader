@@ -54,6 +54,10 @@ export interface EngineDescriptor {
   baselineMethods?: string[];
   extensions?: GoExtension[];
   capabilities: Record<string, CapabilityFlags>;
+  whitelist?: string[];
+  rpcWhitelist?: string[];
+  providers?: string[];
+  deferredProviders?: string[];
 }
 
 export interface CapabilityManifest {
@@ -62,6 +66,57 @@ export interface CapabilityManifest {
   engines: Record<string, EngineDescriptor>;
   providers: ProviderDescriptor[];
   settings: SettingDescriptor[];
+  upstream?: Record<string, string>;
+}
+
+/** 运行时版本化能力快照（协议 ohos-bridge-v1）；失败时回退到编译期 Capabilities。 */
+export interface RuntimeCapabilitySnapshot {
+  schemaVersion: number;
+  protocol: string;
+  source: string;
+  coreVersion: string;
+  call: string[];
+  rpc: string[];
+  parseParams: string[];
+  downloadParams: string[];
+  resume: Record<string, boolean>;
+  clip: Record<string, Object>;
+  loginSites: Object[];
+  loginSitesSource: string;
+}
+
+function stringList(v: Object | null | undefined): string[] | null {
+  if (!Array.isArray(v)) {
+    return null;
+  }
+  const arr = v as Object[];
+  const out: string[] = [];
+  for (let i = 0; i < arr.length; i++) {
+    if (typeof arr[i] !== 'string') {
+      return null;
+    }
+    out.push(arr[i] as string);
+  }
+  return out;
+}
+
+function objectOrEmpty(v: Object | null | undefined): Record<string, Object> {
+  if (v === null || v === undefined || typeof v !== 'object' || Array.isArray(v)) {
+    return {};
+  }
+  return v as Record<string, Object>;
+}
+
+function boolMap(v: Object | null | undefined): Record<string, boolean> {
+  const out: Record<string, boolean> = {};
+  const obj = objectOrEmpty(v);
+  const keys = Object.keys(obj);
+  for (let i = 0; i < keys.length; i++) {
+    if (typeof obj[keys[i]] === 'boolean') {
+      out[keys[i]] = obj[keys[i]] as boolean;
+    }
+  }
+  return out;
 }
 
 function emptyFlags(): CapabilityFlags {
@@ -77,6 +132,7 @@ function emptyFlags(): CapabilityFlags {
  */
 export class Capabilities {
   private static cached: CapabilityManifest | null = null;
+  private static runtimeSnapshot: RuntimeCapabilitySnapshot | null = null;
 
   static manifest(): CapabilityManifest {
     if (Capabilities.cached === null) {
@@ -455,6 +511,113 @@ export class Capabilities {
   static mediaAudioAllowed(): boolean {
     return Capabilities.capabilityAllowed('python', 'mediaAudio') &&
       Capabilities.capabilityAllowed('python', 'mediaCaps');
+  }
+
+  /** 编译期快照：运行时能力获取失败或尚未初始化时的稳定回退。 */
+  static fallbackRuntime(): RuntimeCapabilitySnapshot {
+    const py = Capabilities.engine('python');
+    const m = Capabilities.manifest();
+    const call = py === null || py.whitelist === undefined ? [] : py.whitelist.slice();
+    const rpc = py === null || py.rpcWhitelist === undefined ? [] : py.rpcWhitelist.slice();
+    const resumeFlags: Record<string, boolean> = {};
+    resumeFlags['token'] = false;
+    resumeFlags['download'] = false;
+    const clipFlags: Record<string, Object> = {};
+    return {
+      schemaVersion: 1,
+      protocol: py === null ? 'ohos-bridge-v1' : py.protocol,
+      source: 'builtin',
+      coreVersion: m.upstream === undefined ? '' : m.upstream.commit,
+      call: call,
+      rpc: rpc,
+      parseParams: ['url', 'playlet', 'private_pick', 'probe', 'request_id'],
+      downloadParams: ['key', 'index', 'choice', 'want_subs', 'out_dir', 'task_id', 'tag', 'pick', 'reparse_url'],
+      resume: resumeFlags,
+      clip: clipFlags,
+      loginSites: [],
+      loginSitesSource: 'builtin'
+    };
+  }
+
+  /** 校验并挂载运行时能力；字段缺失/协议不兼容时保持既有快照，绝不抛错阻断启动。 */
+  static attachRuntime(raw: Object | null | undefined): boolean {
+    try {
+      if (raw === null || raw === undefined || typeof raw !== 'object' || Array.isArray(raw)) {
+        return false;
+      }
+      const r = raw as Record<string, Object>;
+      if (r['ok'] !== true || r['schemaVersion'] !== 1) {
+        return false;
+      }
+      const protocol = typeof r['protocol'] === 'string' ? r['protocol'] as string : '';
+      const whitelist = objectOrEmpty(r['whitelist']);
+      const call = stringList(whitelist['call']);
+      const rpc = stringList(whitelist['rpc']);
+      if (protocol !== 'ohos-bridge-v1' || call === null || rpc === null) {
+        return false;
+      }
+      const parseParams = stringList(r['parseParams']);
+      const downloadParams = stringList(r['downloadParams']);
+      const sitesRaw = r['loginSites'];
+      let loginSites: Object[] = [];
+      if (Array.isArray(sitesRaw)) {
+        const arr = sitesRaw as Object[];
+        for (let i = 0; i < arr.length; i++) {
+          if (arr[i] !== null && arr[i] !== undefined && typeof arr[i] === 'object' && !Array.isArray(arr[i])) {
+            loginSites.push(arr[i]);
+          }
+        }
+      }
+      Capabilities.runtimeSnapshot = {
+        schemaVersion: 1,
+        protocol: protocol,
+        source: 'runtime',
+        coreVersion: typeof r['coreVersion'] === 'string' ? r['coreVersion'] as string : '',
+        call: call,
+        rpc: rpc,
+        parseParams: parseParams === null ? [] : parseParams,
+        downloadParams: downloadParams === null ? [] : downloadParams,
+        resume: boolMap(r['resume']),
+        clip: objectOrEmpty(r['clip']),
+        loginSites: loginSites,
+        loginSitesSource: typeof r['loginSitesSource'] === 'string' ? r['loginSitesSource'] as string : ''
+      };
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  static runtime(): RuntimeCapabilitySnapshot {
+    return Capabilities.runtimeSnapshot !== null ? Capabilities.runtimeSnapshot : Capabilities.fallbackRuntime();
+  }
+
+  static runtimeAttached(): boolean {
+    return Capabilities.runtimeSnapshot !== null;
+  }
+
+  static resetRuntime(): void {
+    Capabilities.runtimeSnapshot = null;
+  }
+
+  /** 运行时方法白名单查询；未挂载时退回编译期清单，未知方法始终拒绝。 */
+  static runtimeMethodAllowed(kind: string, name: string): boolean {
+    const snap = Capabilities.runtime();
+    const list = kind === 'rpc' ? snap.rpc : (kind === 'go' ? [] : snap.call);
+    return list.indexOf(name) >= 0;
+  }
+
+  /** 运行时登录站点元数据（供 SiteLoginService 解析）；无数据返回 null 保持回退。 */
+  static runtimeLoginSites(): Object | null {
+    const snap = Capabilities.runtime();
+    if (snap.loginSites.length === 0) {
+      return null;
+    }
+    const payload: Record<string, Object> = {};
+    payload['ok'] = true;
+    payload['sites'] = snap.loginSites;
+    payload['source'] = snap.loginSitesSource;
+    return payload as Object;
   }
 
 }

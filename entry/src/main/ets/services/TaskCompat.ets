@@ -108,6 +108,17 @@ function safeNumber(value: number | undefined): number {
   return typeof value === 'number' && isFinite(value) ? value : 0;
 }
 
+
+/** Go 任务终态（含旧拼写 canceled）：迟到进度/暂停事件不得覆盖。 */
+export function isTerminalGoStatus(status: string): boolean {
+  return status === 'completed' || status === 'failed' || status === 'cancelled' || status === 'canceled';
+}
+
+/** Go 进度事件是否仍应被接受；未知状态保守允许更新，但不改变终态数据。 */
+export function shouldAcceptGoProgress(status: string): boolean {
+  return !isTerminalGoStatus(status);
+}
+
 /**
  * Go tasks 事件 / listTasks 返回在进入 PanService 地图前的统一转换：
  * 必需字段缺失或类型变化明确报错；缺失可选字段补安全默认值；未知可选字段保留忽略。

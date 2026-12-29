@@ -8,7 +8,7 @@ import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { util } from '@kit.ArkTS';
 import { applyThemeMode, normalizeThemeMode, THEME_CHOICES, ThemeChoice, THEME_SYSTEM } from '../utils/Theme';
 import { PY_REV } from '../generated/PythonRev';
-import { Capabilities } from '../services/Capabilities';
+import { Capabilities, codecOptionLabel, audioQualityOptionLabel } from '../services/Capabilities';
 
 import {
   OptionItem,
@@ -45,7 +45,7 @@ import { PanService, panStatusLabel } from '../services/PanService';
 import { PanExportService } from '../services/PanExportService';
 import { LoginService } from '../services/LoginService';
 import { ExportService } from '../services/ExportService';
-import { pickDefaultFormat, validateFormatSelection } from '../services/VideoFormatPolicy';
+import { pickDefaultFormat, validateFormatSelection, formatOptionLabel } from '../services/VideoFormatPolicy';
 import {
   PanAccount, PanDetectResult, PanEntry, PanOpenResult, PanQRPoll, PanQRView, PanRemovalReport,
   PanSettings, PanShareLink, PanTaskView, PanAddTasksResult, PanXunleiWeb, PanCaptchaItem
@@ -215,10 +215,8 @@ struct Index {
   private bridge: PythonBridge = new PythonBridge();
   private loginService: LoginService = new LoginService(this.bridge);
   private activeIndex: number = 0;
-  private connOptions: number[] = [1, 4, 8, 16];
+  // 默认清晰度档位属于鸿蒙本地展示策略；可用能力与选项由能力清单驱动。
   private resOptions: number[] = [0, 1080, 720, 480, 360];
-  private codecLabels: string[] = ['兼容', '体积', '画质', 'H.264', 'H.265', 'AV1', 'VP9'];
-  private codecValues: string[] = ['compat', 'quality', 'best', 'h264', 'h265', 'av1', 'vp9'];
   private store: DownloadStore = new DownloadStore();
   private service: DownloadService = new DownloadService(new PythonBridge(), new DownloadStore());
   private activeTaskId: string = '';
@@ -733,7 +731,7 @@ struct Index {
         '请选择要下载的清晰度';
       return;
     }
-    const formatError = validateFormatSelection(info, optIndex, false);
+    const formatError = validateFormatSelection(info, optIndex, this.audioOnly);
     if (formatError.length > 0) {
       this.status = formatError;
       return;
@@ -1102,7 +1100,7 @@ struct Index {
     try {
       const det: PanDetectResult = await this.pan.detect(raw);
       this.panDetected = (det.shares ?? []).filter((s: PanShareLink): boolean =>
-        s.provider !== 'uc' && s.provider !== 'xunlei');
+        Capabilities.providerAllowed(s.provider));
       if (this.panDetected.length === 0) {
         this.panNotice = '未识别到可用的网盘、磁力或种子分享链接';
         this.page = 'settings';
@@ -1732,9 +1730,22 @@ struct Index {
   }
 
   private visiblePanAccounts(): PanAccount[] {
-    // 本轮暂缓 UC / 迅雷：保留原版注册与账号数据，但不在设置页展示入口
-    return this.panAccounts.filter((a: PanAccount): boolean =>
-      a.provider !== 'uc' && a.provider !== 'xunlei');
+    // 是否展示完全由能力清单的 allowed / deferred 决定；暂缓 Provider 的账号数据仍保留。
+    return this.panAccounts.filter((a: PanAccount): boolean => Capabilities.providerAllowed(a.provider));
+  }
+
+  private panSharePlaceholder(): string {
+    const names = Capabilities.shareProviderNames();
+    const prefix = names.length > 0 ? names.join(' / ') + ' ' : '';
+    return '粘贴 ' + prefix + '分享链接或磁力链接';
+  }
+
+  private panAccountLoginLabel(a: PanAccount): string {
+    return Capabilities.providerLoginButtonLabel(a.provider, a.loggedIn, this.panIsQrFor(a.provider));
+  }
+
+  private panTokenFallbackLabel(a: PanAccount): string {
+    return Capabilities.providerFallbackLabel(a.provider);
   }
 
   private panWebLoginHelp(provider: string): string {
@@ -1794,9 +1805,16 @@ struct Index {
       this.panLoginMsg = '网盘服务尚未就绪';
       return;
     }
-    if (!a.canLogin) {
+    if (!a.canLogin || !Capabilities.providerCanLogin(a.provider)) {
       const note = a.note.length > 0 ? a.note : '该平台暂不支持应用内账号登录';
       this.panLoginMsg = a.providerName + '：' + note;
+      return;
+    }
+    const loginMethods = Capabilities.providerLoginMethods(a.provider);
+    if (loginMethods.indexOf('qr') < 0 && loginMethods.indexOf('web') < 0) {
+      // 仅凭证登录的 Provider 直接进入凭证粘贴，不再调用不存在的二维码流程。
+      this.openPanTokenFallback(a);
+      this.panLoginMsg = '请粘贴 ' + a.providerName + ' 登录凭证';
       return;
     }
     if (this.panIsQrFor(a.provider)) {
@@ -1823,9 +1841,9 @@ struct Index {
       const authUrl = qrLink.length > 0 ? qrLink : (view.link2 ?? '');
       if (authUrl.length > 0) {
         // PikPak 等需要在浏览器打开链接完成授权，链接由原版引擎给出
-        if (a.provider === 'pikpak' && authUrl.length > 0) {
+        if (Capabilities.providerSupportsLoginMethod(a.provider, 'web') && loginMethods.indexOf('qr') < 0) {
           // 仅打开授权页面，保留原版 qr id 以便自动轮询授权结果
-          this.panWebKind = 'pikpak';
+          this.panWebKind = a.provider;
           this.panWebUrl = authUrl;
           this.panWebMsg = '';
           this.panWebOpen = true;
@@ -1841,6 +1859,9 @@ struct Index {
         this.panLoginMsg = '请复制授权链接到浏览器登录，完成后刷新账号状态';
       } else {
         this.panLoginMsg = a.providerName + ' 登录入口已调用，但未返回二维码或链接';
+      if (Capabilities.providerSupportsLoginMethod(a.provider, 'cookie')) {
+        this.panLoginMsg = a.providerName + ' 未返回二维码，可改用凭证粘贴登录';
+      }
       }
     } catch (e) {
       if (session !== this.panQrSession || this.page !== 'settings') {
@@ -2482,7 +2503,7 @@ struct Index {
     const arr: SelectOption[] = [];
     const opts = info.options ?? [];
     for (let i = 0; i < opts.length; i++) {
-      arr.push({ value: opts[i].label ?? opts[i].tag ?? '下载' });
+      arr.push({ value: formatOptionLabel(opts[i], i) });
     }
     return arr;
   }
@@ -2496,7 +2517,7 @@ struct Index {
     if (idx < 0 || idx >= opts.length) {
       return '请选择格式';
     }
-    return opts[idx].label ?? opts[idx].tag ?? '下载';
+    return formatOptionLabel(opts[idx], idx);
   }
 
   private selectOption(cardIndex: number, optIndex: number): void {
@@ -2837,10 +2858,12 @@ struct Index {
     }
     try {
       const s = JSON.parse(txt) as SettingsRec;
-      if (s.connections !== undefined && this.connOptions.indexOf(s.connections) >= 0) {
+      if (s.connections !== undefined && Capabilities.settingAvailable('connections') &&
+        Capabilities.connectionOptions().indexOf(s.connections) >= 0) {
         this.connections = s.connections;
       }
-      if (s.codecPref !== undefined && this.codecValues.indexOf(s.codecPref) >= 0) {
+      if (s.codecPref !== undefined && Capabilities.settingAvailable('codecPref') &&
+        Capabilities.codecOptions().indexOf(s.codecPref) >= 0) {
         this.codecPref = s.codecPref;
       }
       if (s.showHdr !== undefined) {
@@ -2861,7 +2884,8 @@ struct Index {
       if (s.audioOnly !== undefined) {
         this.audioOnly = s.audioOnly;
       }
-      if (s.audioQuality === 'best' || s.audioQuality === 'compact') {
+      if (s.audioQuality !== undefined && Capabilities.settingAvailable('audioQuality') &&
+        Capabilities.audioQualityOptions().indexOf(s.audioQuality) >= 0) {
         this.audioQuality = s.audioQuality;
       }
       if (s.speedLimitKB !== undefined && s.speedLimitKB >= 0) {
@@ -3093,6 +3117,9 @@ struct Index {
   }
 
   private changeWantSubs(on: boolean): void {
+    if (!Capabilities.settingAccepts('wantSubs', on)) {
+      return;
+    }
     this.wantSubs = on;
     this.service.wantSubs = on;
     this.persistSettings();
@@ -3124,6 +3151,9 @@ struct Index {
   }
 
   private changeAudioQuality(q: string): void {
+    if (!Capabilities.settingAvailable('audioQuality') || Capabilities.audioQualityOptions().indexOf(q) < 0) {
+      return;
+    }
     this.audioQuality = q;
     this.persistSettings();
     this.refreshDefaultSelections();
@@ -3819,36 +3849,42 @@ struct Index {
           .onClick(() => {
             this.batchOpen = !this.batchOpen;
           })
-        Toggle({ type: ToggleType.Switch, isOn: this.wantSubs })
-        .selectedColor($r('app.color.ds_primary'))
-        .switchPointColor($r('app.color.ds_on_primary'))
-          .width(40)
-          .height(24)
-          .onChange((isOn: boolean) => {
-            this.changeWantSubs(isOn);
-          })
-        Text('字幕')
-          .fontSize(12)
-          .fontColor($r('app.color.ds_text_body'))
+        if (Capabilities.settingAvailable('wantSubs')) {
+          Toggle({ type: ToggleType.Switch, isOn: this.wantSubs })
+          .selectedColor($r('app.color.ds_primary'))
+          .switchPointColor($r('app.color.ds_on_primary'))
+            .width(40)
+            .height(24)
+            .onChange((isOn: boolean) => {
+              this.changeWantSubs(isOn);
+            })
+          Text('字幕')
+            .fontSize(12)
+            .fontColor($r('app.color.ds_text_body'))
+        }
         Blank()
         if (this.busy) {
-          Button('暂停')
-            .height(36)
-            .fontSize(12)
-            .padding({ left: 10, right: 10 })
-            .backgroundColor($r('app.color.ds_chip_bg'))
-            .fontColor($r('app.color.ds_primary_text'))
-            .onClick(() => {
-              this.pauseTask();
-            })
-          Button('取消')
-            .height(36)
-            .fontSize(12)
-            .padding({ left: 10, right: 10 })
-            .backgroundColor($r('app.color.ds_error_form'))
-            .onClick(() => {
-              this.cancelTask();
-            })
+          if (Capabilities.taskActionAllowed('python', 'pause')) {
+            Button('暂停')
+              .height(36)
+              .fontSize(12)
+              .padding({ left: 10, right: 10 })
+              .backgroundColor($r('app.color.ds_chip_bg'))
+              .fontColor($r('app.color.ds_primary_text'))
+              .onClick(() => {
+                this.pauseTask();
+              })
+          }
+          if (Capabilities.taskActionAllowed('python', 'cancel')) {
+            Button('取消')
+              .height(36)
+              .fontSize(12)
+              .padding({ left: 10, right: 10 })
+              .backgroundColor($r('app.color.ds_error_form'))
+              .onClick(() => {
+                this.cancelTask();
+              })
+          }
         }
         Button(this.parsing ? '解析中…' : '解析')
           .height(40)
@@ -4110,53 +4146,63 @@ struct Index {
       }
       Row({ space: 8 }) {
         if (t.status === 'running' || t.status === 'queued') {
-          Button('暂停')
-            .height(32)
-            .fontSize(11)
-            .backgroundColor($r('app.color.ds_selected_bg'))
-            .fontColor($r('app.color.ds_primary_text'))
-            .enabled(this.panBusyTaskId !== t.id)
-            .onClick(() => {
-              this.panPauseTask(t);
-            })
-          Button('取消并清理')
-            .height(32)
-            .fontSize(11)
-            .backgroundColor($r('app.color.ds_error_form'))
-            .fontColor($r('app.color.ds_error_text'))
-            .enabled(this.panBusyTaskId !== t.id)
-            .onClick(() => {
-              this.panRemoveTask(t);
-            })
+          if (Capabilities.taskActionAllowed('go', 'pause')) {
+            Button('暂停')
+              .height(32)
+              .fontSize(11)
+              .backgroundColor($r('app.color.ds_selected_bg'))
+              .fontColor($r('app.color.ds_primary_text'))
+              .enabled(this.panBusyTaskId !== t.id)
+              .onClick(() => {
+                this.panPauseTask(t);
+              })
+          }
+          if (Capabilities.taskActionAllowed('go', 'cancel')) {
+            Button('取消并清理')
+              .height(32)
+              .fontSize(11)
+              .backgroundColor($r('app.color.ds_error_form'))
+              .fontColor($r('app.color.ds_error_text'))
+              .enabled(this.panBusyTaskId !== t.id)
+              .onClick(() => {
+                this.panRemoveTask(t);
+              })
+          }
         } else if (t.status === 'paused') {
-          Button('继续')
-            .height(32)
-            .fontSize(11)
-            .backgroundColor($r('app.color.ds_button'))
-            .fontColor($r('app.color.ds_on_primary'))
-            .enabled(this.panBusyTaskId !== t.id)
-            .onClick(() => {
-              this.panResumeTask(t);
-            })
-          Button('删除并清理')
-            .height(32)
-            .fontSize(11)
-            .backgroundColor($r('app.color.ds_error_form'))
-            .fontColor($r('app.color.ds_error_text'))
-            .enabled(this.panBusyTaskId !== t.id)
-            .onClick(() => {
-              this.panRemoveTask(t);
-            })
+          if (Capabilities.taskActionAllowed('go', 'resume')) {
+            Button('继续')
+              .height(32)
+              .fontSize(11)
+              .backgroundColor($r('app.color.ds_button'))
+              .fontColor($r('app.color.ds_on_primary'))
+              .enabled(this.panBusyTaskId !== t.id)
+              .onClick(() => {
+                this.panResumeTask(t);
+              })
+          }
+          if (Capabilities.taskActionAllowed('go', 'cancel')) {
+            Button('删除并清理')
+              .height(32)
+              .fontSize(11)
+              .backgroundColor($r('app.color.ds_error_form'))
+              .fontColor($r('app.color.ds_error_text'))
+              .enabled(this.panBusyTaskId !== t.id)
+              .onClick(() => {
+                this.panRemoveTask(t);
+              })
+          }
         } else if (t.status === 'failed') {
-          Button('重试')
-            .height(32)
-            .fontSize(11)
-            .backgroundColor($r('app.color.ds_button'))
-            .fontColor($r('app.color.ds_on_primary'))
-            .enabled(this.panBusyTaskId !== t.id)
-            .onClick(() => {
-              this.panResumeTask(t);
-            })
+          if (Capabilities.taskActionAllowed('go', 'retry')) {
+            Button('重试')
+              .height(32)
+              .fontSize(11)
+              .backgroundColor($r('app.color.ds_button'))
+              .fontColor($r('app.color.ds_on_primary'))
+              .enabled(this.panBusyTaskId !== t.id)
+              .onClick(() => {
+                this.panResumeTask(t);
+              })
+          }
           if (t.needLogin) {
             Button('去登录')
               .height(32)
@@ -4270,7 +4316,7 @@ struct Index {
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.ds_text_primary'))
           .width('100%')
-        TextInput({ text: this.panLinkInput, placeholder: '粘贴 Mega / 百度 / 123 / 夸克 / PikPak 分享链接或磁力链接' })
+        TextInput({ text: this.panLinkInput, placeholder: this.panSharePlaceholder() })
           .height(46)
           .fontSize(13)
           .backgroundColor($r('app.color.ds_input_bg'))
@@ -4642,7 +4688,7 @@ struct Index {
             .fontColor($r('app.color.ds_primary_text'))
             .width('100%')
         }
-        Text('登录与网页凭证：百度 / 夸克 / 123 支持扫码，也可网页登录后粘贴凭证；PikPak 在应用内打开网页授权登录。')
+        Text(Capabilities.providerLoginSummary())
           .fontSize(10)
           .fontColor($r('app.color.ds_text_muted'))
           .width('100%')
@@ -4669,7 +4715,7 @@ struct Index {
               }
               .layoutWeight(1)
               if (a.canLogin) {
-                Button(this.panIsQrFor(a.provider) ? '取消登录' : (a.provider === 'pikpak' ? '网页登录' : (a.loggedIn ? '重新登录' : '登录')))
+                Button(this.panAccountLoginLabel(a))
                   .height(30)
                   .fontSize(11)
                   .backgroundColor($r('app.color.ds_selected_bg'))
@@ -4691,7 +4737,7 @@ struct Index {
             }
             .width('100%')
             if (a.canLogin) {
-              Button('网页登录 / 手动粘贴凭证')
+              Button(this.panTokenFallbackLabel(a))
                 .height(28)
                 .fontSize(10)
                 .backgroundColor($r('app.color.ds_chip_bg'))
@@ -4766,21 +4812,25 @@ struct Index {
             .width('100%')
         }
         Row({ space: 8 }) {
-          Button('暂停')
-            .height(32)
-            .fontSize(11)
-            .backgroundColor($r('app.color.ds_selected_bg'))
-            .fontColor($r('app.color.ds_primary_text'))
-            .onClick(() => {
-              this.pauseTask();
-            })
-          Button('取消')
-            .height(32)
-            .fontSize(11)
-            .backgroundColor($r('app.color.ds_error_form'))
-            .onClick(() => {
-              this.cancelTask();
-            })
+          if (Capabilities.taskActionAllowed('python', 'pause')) {
+            Button('暂停')
+              .height(32)
+              .fontSize(11)
+              .backgroundColor($r('app.color.ds_selected_bg'))
+              .fontColor($r('app.color.ds_primary_text'))
+              .onClick(() => {
+                this.pauseTask();
+              })
+          }
+          if (Capabilities.taskActionAllowed('python', 'cancel')) {
+            Button('取消')
+              .height(32)
+              .fontSize(11)
+              .backgroundColor($r('app.color.ds_error_form'))
+              .onClick(() => {
+                this.cancelTask();
+              })
+          }
         }
       }
       .width('100%')
@@ -4821,18 +4871,21 @@ struct Index {
         .fontColor($r('app.color.ds_text_muted'))
         .width('100%')
       Row({ space: 8 }) {
-        Button(this.allPausedLabel())
-          .height(36)
-          .fontSize(12)
-          .backgroundColor($r('app.color.ds_selected_bg'))
-          .fontColor($r('app.color.ds_primary_text'))
-          .onClick(() => {
-            if (this.allPausedLabel() === '全部继续') {
-              this.resumeAllTasks();
-            } else {
-              this.pauseAllTasks();
-            }
-          })
+        if (Capabilities.taskActionAllowed('python',
+          this.allPausedLabel() === '全部继续' ? 'resume' : 'pause')) {
+          Button(this.allPausedLabel())
+            .height(36)
+            .fontSize(12)
+            .backgroundColor($r('app.color.ds_selected_bg'))
+            .fontColor($r('app.color.ds_primary_text'))
+            .onClick(() => {
+              if (this.allPausedLabel() === '全部继续') {
+                this.resumeAllTasks();
+              } else {
+                this.pauseAllTasks();
+              }
+            })
+        }
         Button('清理已完成/失败/取消记录')
           .height(36)
           .fontSize(12)
@@ -4891,22 +4944,27 @@ struct Index {
           .width('100%')
         Row({ space: 8 }) {
           if (t.id === this.activeTaskId && this.busy) {
-            Button('暂停')
-              .height(32)
-              .fontSize(11)
-              .backgroundColor($r('app.color.ds_selected_bg'))
-              .fontColor($r('app.color.ds_primary_text'))
-              .onClick(() => {
-                this.pauseTask();
-              })
-            Button('取消')
-              .height(32)
-              .fontSize(11)
-              .backgroundColor($r('app.color.ds_error_form'))
-              .onClick(() => {
-                this.cancelTask();
-              })
-          } else if (t.state === DownloadTaskState.Queued) {
+            if (Capabilities.taskActionAllowed('python', 'pause')) {
+              Button('暂停')
+                .height(32)
+                .fontSize(11)
+                .backgroundColor($r('app.color.ds_selected_bg'))
+                .fontColor($r('app.color.ds_primary_text'))
+                .onClick(() => {
+                  this.pauseTask();
+                })
+            }
+            if (Capabilities.taskActionAllowed('python', 'cancel')) {
+              Button('取消')
+                .height(32)
+                .fontSize(11)
+                .backgroundColor($r('app.color.ds_error_form'))
+                .onClick(() => {
+                  this.cancelTask();
+                })
+            }
+          } else if (t.state === DownloadTaskState.Queued &&
+            Capabilities.taskActionAllowed('python', 'cancelQueued')) {
             Button('取消排队')
               .height(32)
               .fontSize(11)
@@ -4916,6 +4974,8 @@ struct Index {
               })
           } else if ((t.state === DownloadTaskState.Paused || t.state === DownloadTaskState.Failed ||
             t.state === DownloadTaskState.Cancelled) &&
+            Capabilities.taskActionAllowed('python',
+              t.state === DownloadTaskState.Paused ? 'resume' : 'retry') &&
             (t.sourceUrl.length > 0 || t.parseKey.length > 0)) {
             Button(t.state === DownloadTaskState.Paused ? '继续' : '重试')
               .height(32)
@@ -4994,22 +5054,26 @@ struct Index {
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.ds_text_primary'))
           .layoutWeight(1)
-        Button('重试失败')
-          .height(32)
-          .fontSize(11)
-          .backgroundColor($r('app.color.ds_selected_bg'))
-          .fontColor($r('app.color.ds_primary_text'))
-          .onClick(() => {
-            this.panRetryFailed();
-          })
-        Button('清理终态')
-          .height(32)
-          .fontSize(11)
-          .backgroundColor($r('app.color.ds_chip_bg'))
-          .fontColor($r('app.color.ds_text_secondary'))
-          .onClick(() => {
-            this.panClearCompleted();
-          })
+        if (Capabilities.taskActionAllowed('go', 'retry')) {
+          Button('重试失败')
+            .height(32)
+            .fontSize(11)
+            .backgroundColor($r('app.color.ds_selected_bg'))
+            .fontColor($r('app.color.ds_primary_text'))
+            .onClick(() => {
+              this.panRetryFailed();
+            })
+        }
+        if (Capabilities.goCommandSupported('clearCompleted', null)) {
+          Button('清理终态')
+            .height(32)
+            .fontSize(11)
+            .backgroundColor($r('app.color.ds_chip_bg'))
+            .fontColor($r('app.color.ds_text_secondary'))
+            .onClick(() => {
+              this.panClearCompleted();
+            })
+        }
       }
       .width('100%')
       Text('“删除任务与文件”只清理网盘任务的沙盒文件，不会删除通过另存/导出保存到其他目录的副本。')
@@ -5167,107 +5231,115 @@ struct Index {
       .borderRadius(12)
       .backgroundColor($r('app.color.ds_card_bg'))
       this.panPage()
-      Column({ space: 10 }) {
-        Text('每个文件连接数')
-          .fontSize(14)
-          .fontColor($r('app.color.ds_text_primary'))
-          .width('100%')
-        Text('下载视频时同时用几条连接分段下载；越多一般越快，网络差或经常失败时调小。')
-          .fontSize(11)
-          .fontColor($r('app.color.ds_text_muted'))
-          .width('100%')
-        Flex({ wrap: FlexWrap.Wrap }) {
-          ForEach(this.connOptions, (n: number) => {
-            Text(n.toString())
-              .fontSize(12)
-              .fontColor(this.connections === n ? $r('app.color.ds_primary_text') : $r('app.color.ds_text_secondary'))
-              .backgroundColor(this.connections === n ? $r('app.color.ds_selected_bg') : $r('app.color.ds_chip_bg'))
-              .borderRadius(8)
-              .padding({ left: 14, right: 14, top: 7, bottom: 7 })
-              .margin({ right: 6, bottom: 4 })
-              .onClick(() => {
-                this.changeConnections(n);
-              })
-          }, (n: number) => 'c' + n)
-        }
-      }
-      .width('100%')
-      .padding(12)
-      .borderRadius(12)
-      .backgroundColor($r('app.color.ds_card_bg'))
-
-      Column({ space: 10 }) {
-        Text('编码偏好')
-          .fontSize(14)
-          .fontColor($r('app.color.ds_text_primary'))
-          .width('100%')
-        Text('兼容优先 H.264；体积优先 AV1 / H.265；画质优先码率；也可以指定编码。')
-          .fontSize(11)
-          .fontColor($r('app.color.ds_text_muted'))
-          .width('100%')
-        Flex({ wrap: FlexWrap.Wrap }) {
-          ForEach(this.codecLabels, (label: string, idx: number) => {
-            Text(label)
-              .fontSize(12)
-              .fontColor(this.codecPref === this.codecValues[idx] ? $r('app.color.ds_primary_text') : $r('app.color.ds_text_secondary'))
-              .backgroundColor(this.codecPref === this.codecValues[idx] ? $r('app.color.ds_selected_bg') : $r('app.color.ds_chip_bg'))
-              .borderRadius(8)
-              .padding({ left: 12, right: 12, top: 7, bottom: 7 })
-              .margin({ right: 6, bottom: 4 })
-              .onClick(() => {
-                this.changeCodec(this.codecValues[idx]);
-              })
-          }, (label: string, idx: number) => 'k' + idx)
-        }
-      }
-      .width('100%')
-      .padding(12)
-      .borderRadius(12)
-      .backgroundColor($r('app.color.ds_card_bg'))
-
-      Row({ space: 10 }) {
-        Column({ space: 4 }) {
-          Text('显示 HDR / 杜比视界版本')
+      if (Capabilities.settingAvailable('connections') && Capabilities.connectionOptions().length > 0) {
+        Column({ space: 10 }) {
+          Text(Capabilities.settingLabel('connections').length > 0 ? Capabilities.settingLabel('connections') : '每个文件连接数')
             .fontSize(14)
             .fontColor($r('app.color.ds_text_primary'))
-          Text('开启后清晰度列表会多出 HDR 等版本；对支持 HDR 的屏幕显示更鲜艳。')
+            .width('100%')
+          Text('下载视频时同时用几条连接分段下载；越多一般越快，网络差或经常失败时调小。')
             .fontSize(11)
             .fontColor($r('app.color.ds_text_muted'))
+            .width('100%')
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(Capabilities.connectionOptions(), (n: number) => {
+              Text(n.toString())
+                .fontSize(12)
+                .fontColor(this.connections === n ? $r('app.color.ds_primary_text') : $r('app.color.ds_text_secondary'))
+                .backgroundColor(this.connections === n ? $r('app.color.ds_selected_bg') : $r('app.color.ds_chip_bg'))
+                .borderRadius(8)
+                .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+                .margin({ right: 6, bottom: 4 })
+                .onClick(() => {
+                  this.changeConnections(n);
+                })
+            }, (n: number) => 'c' + n)
+          }
         }
-        .layoutWeight(1)
-        Toggle({ type: ToggleType.Switch, isOn: this.showHdr })
-        .selectedColor($r('app.color.ds_primary'))
-        .switchPointColor($r('app.color.ds_on_primary'))
-          .onChange((isOn: boolean) => {
-            this.changeShowHdr(isOn);
-          })
+        .width('100%')
+        .padding(12)
+        .borderRadius(12)
+        .backgroundColor($r('app.color.ds_card_bg'))
       }
-      .width('100%')
-      .padding(12)
-      .borderRadius(12)
-      .backgroundColor($r('app.color.ds_card_bg'))
 
-      Row({ space: 10 }) {
-        Column({ space: 4 }) {
-          Text('同时下载字幕')
+      if (Capabilities.settingAvailable('codecPref') && Capabilities.codecOptions().length > 0) {
+        Column({ space: 10 }) {
+          Text(Capabilities.settingLabel('codecPref').length > 0 ? Capabilities.settingLabel('codecPref') : '编码偏好')
             .fontSize(14)
             .fontColor($r('app.color.ds_text_primary'))
-          Text('视频有中文或原语言字幕、歌曲有歌词时一起下载，存在「字幕」文件夹里。')
+            .width('100%')
+          Text('兼容优先 H.264；体积优先 AV1 / H.265；画质优先码率；也可以指定编码。')
             .fontSize(11)
             .fontColor($r('app.color.ds_text_muted'))
+            .width('100%')
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(Capabilities.codecOptions(), (value: string) => {
+              Text(codecOptionLabel(value))
+                .fontSize(12)
+                .fontColor(this.codecPref === value ? $r('app.color.ds_primary_text') : $r('app.color.ds_text_secondary'))
+                .backgroundColor(this.codecPref === value ? $r('app.color.ds_selected_bg') : $r('app.color.ds_chip_bg'))
+                .borderRadius(8)
+                .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+                .margin({ right: 6, bottom: 4 })
+                .onClick(() => {
+                  this.changeCodec(value);
+                })
+            }, (value: string) => 'k' + value)
+          }
         }
-        .layoutWeight(1)
-        Toggle({ type: ToggleType.Switch, isOn: this.wantSubs })
-        .selectedColor($r('app.color.ds_primary'))
-        .switchPointColor($r('app.color.ds_on_primary'))
-          .onChange((isOn: boolean) => {
-            this.changeWantSubs(isOn);
-          })
+        .width('100%')
+        .padding(12)
+        .borderRadius(12)
+        .backgroundColor($r('app.color.ds_card_bg'))
       }
-      .width('100%')
-      .padding(12)
-      .borderRadius(12)
-      .backgroundColor($r('app.color.ds_card_bg'))
+
+      if (Capabilities.settingAvailable('showHdr')) {
+        Row({ space: 10 }) {
+          Column({ space: 4 }) {
+            Text('显示 HDR / 杜比视界版本')
+              .fontSize(14)
+              .fontColor($r('app.color.ds_text_primary'))
+            Text('开启后清晰度列表会多出 HDR 等版本；对支持 HDR 的屏幕显示更鲜艳。')
+              .fontSize(11)
+              .fontColor($r('app.color.ds_text_muted'))
+          }
+          .layoutWeight(1)
+          Toggle({ type: ToggleType.Switch, isOn: this.showHdr })
+          .selectedColor($r('app.color.ds_primary'))
+          .switchPointColor($r('app.color.ds_on_primary'))
+            .onChange((isOn: boolean) => {
+              this.changeShowHdr(isOn);
+            })
+        }
+        .width('100%')
+        .padding(12)
+        .borderRadius(12)
+        .backgroundColor($r('app.color.ds_card_bg'))
+      }
+
+      if (Capabilities.settingAvailable('wantSubs')) {
+        Row({ space: 10 }) {
+          Column({ space: 4 }) {
+            Text('同时下载字幕')
+              .fontSize(14)
+              .fontColor($r('app.color.ds_text_primary'))
+            Text('视频有中文或原语言字幕、歌曲有歌词时一起下载，存在「字幕」文件夹里。')
+              .fontSize(11)
+              .fontColor($r('app.color.ds_text_muted'))
+          }
+          .layoutWeight(1)
+          Toggle({ type: ToggleType.Switch, isOn: this.wantSubs })
+          .selectedColor($r('app.color.ds_primary'))
+          .switchPointColor($r('app.color.ds_on_primary'))
+            .onChange((isOn: boolean) => {
+              this.changeWantSubs(isOn);
+            })
+        }
+        .width('100%')
+        .padding(12)
+        .borderRadius(12)
+        .backgroundColor($r('app.color.ds_card_bg'))
+      }
 
       Column({ space: 10 }) {
         Text('下载默认值')
@@ -5310,30 +5382,24 @@ struct Index {
             })
         }
         .width('100%')
-        if (this.audioOnly) {
+        if (this.audioOnly && Capabilities.settingAvailable('audioQuality') &&
+          Capabilities.audioQualityOptions().length > 0) {
           Text('默认音频质量')
             .fontSize(12)
             .fontColor($r('app.color.ds_text_secondary'))
             .width('100%')
           Row({ space: 8 }) {
-            Text('高音质（优先无损）')
-              .fontSize(12)
-              .fontColor(this.audioQuality === 'best' ? $r('app.color.ds_primary_text') : $r('app.color.ds_text_secondary'))
-              .backgroundColor(this.audioQuality === 'best' ? $r('app.color.ds_selected_bg') : $r('app.color.ds_chip_bg'))
-              .borderRadius(8)
-              .padding({ left: 12, right: 12, top: 7, bottom: 7 })
-              .onClick(() => {
-                this.changeAudioQuality('best');
-              })
-            Text('省流量（较小体积）')
-              .fontSize(12)
-              .fontColor(this.audioQuality === 'compact' ? $r('app.color.ds_primary_text') : $r('app.color.ds_text_secondary'))
-              .backgroundColor(this.audioQuality === 'compact' ? $r('app.color.ds_selected_bg') : $r('app.color.ds_chip_bg'))
-              .borderRadius(8)
-              .padding({ left: 12, right: 12, top: 7, bottom: 7 })
-              .onClick(() => {
-                this.changeAudioQuality('compact');
-              })
+            ForEach(Capabilities.audioQualityOptions(), (q: string) => {
+              Text(audioQualityOptionLabel(q))
+                .fontSize(12)
+                .fontColor(this.audioQuality === q ? $r('app.color.ds_primary_text') : $r('app.color.ds_text_secondary'))
+                .backgroundColor(this.audioQuality === q ? $r('app.color.ds_selected_bg') : $r('app.color.ds_chip_bg'))
+                .borderRadius(8)
+                .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+                .onClick(() => {
+                  this.changeAudioQuality(q);
+                })
+            }, (q: string) => 'aq' + q)
           }
         }
       }

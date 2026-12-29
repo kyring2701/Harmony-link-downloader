@@ -77,3 +77,11 @@
 `tools/host_compat.py` 静态扫描 Python AST 与 Go 命令/协议，生成 `entry/src/main/ets/generated/Capabilities.ets` 与 `docs/API_INVENTORY.md`；`services/Capabilities.ets` 提供五维能力、Provider 开放策略（Telegram/UC/迅雷暂缓、未知默认不开放）与轻量设置描述；`services/PanService.ets` 接入 Provider 策略与旧引擎 `setSpeedBudget` 降级；`services/TaskCompat.ets` 在服务边界统一 Python/Go 任务状态、进度、错误与媒体格式；`DownloadStore.ets` 增加 schemaVersion=2 幂等迁移并保留未知较新版本/损坏数据。`tools/test_contracts.py` 8 项、`tools/test_compat.mjs` 89 assertions、`tools/test_store.mjs` 54 assertions、`tools/test_bridge.py` 通过。
 - GitHub Actions：新增 `.github/workflows/upstream-check.yml`（每日 + workflow_dispatch，contents: read，无密钥、无构建，只读静态分类并写 Job Summary）。
 - 设备：本轮尚未执行 HAP/模拟器/真机烟测（以最终验证记录为准）。
+
+## R3/8 增量（R2 兼容层/能力清单/数据模型正式接入业务服务与现有 UI）
+- 新增 `services/RuntimeCompat.ets`：集中完成 Python 原始返回值/事件、Go 命令回复/异步事件、视频解析与格式、下载任务状态、网盘文件、Provider/账户、错误信息、媒体处理结果到稳定内部模型的转换；处理缺失可选字段、未知新增字段、null/空值、未知枚举、历史别名（如 `canceled`→`cancelled`）、旧协议、错误字段类型、迟到事件与单引擎初始化失败；不兼容关键字段返回明确错误。`PythonBridge`、`PanBridge`、`DownloadService`、`PanService`、`TaskCompat`、`VideoFormatPolicy`、`Capabilities` 与 `Index.ets` 仅做接线与展示，不新增无调用空壳。
+- 能力清单驱动正式 UI：视频格式/清晰度及音频质量选项、下载方式/后处理可用能力、Provider 列表与已有登录方式、暂停/恢复/取消/重试任务能力、普通设置项描述均消费 `Capabilities`/解析结果/任务能力边界；上游动态数据决定可用能力，本平台白名单决定展示（Telegram/UC/迅雷维持禁用，未知 Provider 默认不开放）。
+- 自动测试：`tools/test_compat.mjs` 扩展至 151 assertions（含 A–L 场景与旧任务迁移/未知版本/损坏数据隔离）；`test_contracts.py` 8、`test_upstream.py` 26、`test_store.mjs` 54、`test_bridge.py` 21、`host_compat.py --check`、`upstream.py verify`、`check_parity.py` 93 行、`update_progress.py --check` 全通过。
+- 构建与模拟器：`tools/build_quiet.sh` 增量构建成功；最终 HAP 67,246,882 bytes，SHA-256 `6bdbd3f3bb3b47d5f568daa3e83b29024c8e61bab7f0af7910eaea75b6f6e1a4`，`upstream.py verify --hap` 通过（zip/HAP `py-288997517540`）。已有 HVD `mt` 启动后覆盖安装 `127.0.0.1:5555`；旧 5 条任务、history.db、settings.json（含 saveDir/限速/字幕/编码等旧值）、downloads 目录及 pan-engine/accounts.dat 均保留；强杀重启后仍保留。正式 UI 实测首页解析 B 站公开视频显示 720P H.264 格式选项，添加下载后显示进度/暂停/取消，取消并删除新增测试记录，回到原 5 条任务；设置页显示原登录账号且无 UC/迅雷/Telegram 入口。Index.ets 由 5,844 行增至 5,910 行；上游业务源码修改 0 行。
+- R2 遗留：`.github/workflows/upstream-check.yml` 因 R2 尚未推送而无实际运行记录；本轮 GitHub 网络不可用，无法推送或手动触发。`upstream.py` status/latest/check/verify/sync --dry-run 已按离线/只读路径验证，未更新上游业务版本。
+- R4 候选：`python3 tools/r4_plan.py` 从权威功能清单生成 `docs/R4_PLAN.md`（63 项未完成/未完整验证功能，分 6 类）。

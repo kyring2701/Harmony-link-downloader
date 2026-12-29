@@ -142,3 +142,26 @@ export function validateFormatSelection(info: VideoInfo, index: number, audioOnl
   }
   return '';
 }
+
+/** 解析结果卡片中的格式文案：仅由归一化后的 OptionItem 决定，兼容缺失标签。 */
+export function formatOptionLabel(opt: OptionItem, index: number): string {
+  const label = (opt.label ?? '').trim();
+  if (label.length > 0) {
+    return label;
+  }
+  const tag = (opt.tag ?? '').trim();
+  if (tag.length > 0) {
+    return tag;
+  }
+  return '格式 ' + (index + 1).toString();
+}
+
+export function formatOptionKindLabel(opt: OptionItem): string {
+  if ((opt.kind ?? '') === 'audio') {
+    return '音频';
+  }
+  if ((opt.kind ?? '') === 'video') {
+    return '视频';
+  }
+  return '';
+}

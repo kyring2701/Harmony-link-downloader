@@ -21,11 +21,14 @@ const rewrite = (code) => code
   .replace(/require\("\.\.\/models\/PanModels"\)/g, 'require("./PanModels.cjs")')
   .replace(/require\("\.\.\/models\/DownloadTask"\)/g, 'require("./DownloadTask.cjs")')
   .replace(/require\("\.\.\/services\/TaskCompat"\)/g, 'require("./TaskCompat.cjs")')
-  .replace(/require\("\.\.\/generated\/Capabilities"\)/g, 'require("./CapabilitiesGen.cjs")');
+  .replace(/require\("\.\.\/generated\/Capabilities"\)/g, 'require("./CapabilitiesGen.cjs")')
+  .replace(/require\("\.\/Capabilities"\)/g, 'require("./Capabilities.cjs")')
+  .replace(/require\("\.\/TaskCompat"\)/g, 'require("./TaskCompat.cjs")');
 const files = [
   ['models/AppModels.ets', 'AppModels.cjs'], ['models/PanModels.ets', 'PanModels.cjs'],
   ['models/DownloadTask.ets', 'DownloadTask.cjs'], ['services/TaskCompat.ets', 'TaskCompat.cjs'],
   ['generated/Capabilities.ets', 'CapabilitiesGen.cjs'], ['services/Capabilities.ets', 'Capabilities.cjs'],
+  ['services/RuntimeCompat.ets', 'RuntimeCompat.cjs'], ['services/VideoFormatPolicy.ets', 'VideoFormatPolicy.cjs'],
   ['stores/DownloadStore.ets', 'DownloadStore.cjs']
 ];
 for (const [rel, out] of files) {
@@ -34,9 +37,14 @@ for (const [rel, out] of files) {
   fs.writeFileSync(path.join(outDir, out), rewrite(js));
 }
 const { Capabilities } = require(path.join(outDir, 'Capabilities.cjs'));
-const { normalizePanTask, mapGoTaskState, mapPythonTaskState, mediaFormatOfFile } = require(path.join(outDir, 'TaskCompat.cjs'));
+const { normalizePanTask, mapGoTaskState, mapPythonTaskState, mediaFormatOfFile, shouldAcceptGoProgress } = require(path.join(outDir, 'TaskCompat.cjs'));
+const {
+  normalizePythonParse, normalizePythonEvent, normalizePanAccounts, normalizePanDetect,
+  normalizePanTasksData, normalizePanSettings
+} = require(path.join(outDir, 'RuntimeCompat.cjs'));
+const { pickDefaultFormat, formatOptionLabel } = require(path.join(outDir, 'VideoFormatPolicy.cjs'));
 const { DownloadStore, DOWNLOAD_STORE_SCHEMA_VERSION } = require(path.join(outDir, 'DownloadStore.cjs'));
-const { DownloadTaskState } = require(path.join(outDir, 'DownloadTask.cjs'));
+const { DownloadTaskState, isTerminalState, shouldAcceptDownloadProgress } = require(path.join(outDir, 'DownloadTask.cjs'));
 
 let passed = 0;
 function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); passed++; }
@@ -179,5 +187,151 @@ const saved = store5.serialize();
 const store6 = new DownloadStore();
 store6.load(saved);
 assert(store6.serialize() === saved, 'save/reload stable');
+
+
+// 6) A–L 运行时协议兼容与能力驱动业务
+// A. 旧协议缺少可选字段
+const oldParse = normalizePythonParse({ options: [{ label: '720P', res: 720 }] });
+assert(oldParse.valid && oldParse.error === '' && oldParse.data !== null, 'A old parse valid');
+assert(oldParse.data.title === '未命名' && oldParse.data.subs.length === 0 && oldParse.data.options.length === 1, 'A missing optional fields defaulted');
+assert(oldParse.data.options[0].label === '720P' && formatOptionLabel(oldParse.data.options[0], 0) === '720P', 'A old option shown');
+assert(pickDefaultFormat(oldParse.data, 720, false, 'best').index === 0, 'A old option selectable');
+const oldEvent = normalizePythonEvent({ event: 'progress', data: { task_id: 'p1', done: 5, total: 10 } });
+assert(oldEvent.valid && oldEvent.event.event === 'progress', 'A old event valid');
+
+// B. 新协议增加未知字段
+const newParse = normalizePythonParse({
+  key: 'k1', title: 'new', options: [
+    { kind: 'video', label: '1080P', res: 1080, futureQuality: 'hdr10' },
+    { kind: 'hologram', label: '未来格式', future: true }
+  ], unknownTopLevel: { a: 1 }
+});
+assert(newParse.valid && newParse.data !== null && newParse.data.options.length === 2, 'B unknown fields tolerated');
+assert(newParse.data.options[1].kind === 'hologram' && formatOptionLabel(newParse.data.options[1], 1) === '未来格式', 'B unknown option kind shown');
+const subEvent = normalizePythonEvent({ event: 'download_done', data: { title: 't', subs: [{ path: '/s/a.srt', title: '中文字幕' }] } });
+assert(subEvent.valid && subEvent.event.data.subFiles.length === 1 && subEvent.event.data.subFiles[0].name === '中文字幕', 'A download subtitles mapped safely');
+const newEvent = normalizePythonEvent({ event: 'future_event', extra: 'x', data: { keep: true } });
+assert(newEvent.valid && newEvent.event.event === 'future_event', 'B unknown event tolerated');
+
+// C. 新增清晰度正确展示
+const highParse = normalizePythonParse({ key: 'k2', title: '4k', options: [
+  { kind: 'video', label: '2160P', res: 2160 }, { kind: 'video', label: '1080P', res: 1080 }
+]});
+assert(highParse.valid && formatOptionLabel(highParse.data.options[0], 0) === '2160P', 'C new resolution shown');
+assert(pickDefaultFormat(highParse.data, 2160, false, 'best').index === 0, 'C new resolution picked on demand');
+assert(pickDefaultFormat(highParse.data, 1080, false, 'best').index === 1, 'C policy picks available lower option');
+const audioParse = normalizePythonParse({ key: 'k3', title: 'audio', options: [
+  { kind: 'audio', label: 'FLAC 无损', res: 0 }, { kind: 'audio', label: '128K', res: 0 }
+]});
+assert(audioParse.valid && pickDefaultFormat(audioParse.data, 1080, true, 'best').index === 0, 'C audio best quality');
+assert(pickDefaultFormat(audioParse.data, 1080, true, 'compact').index === 1, 'C audio compact quality');
+
+// D. 新增普通格式正确展示与选择
+const fmtParse = normalizePythonParse({ key: 'k4', title: 'fmt', options: [
+  { kind: 'video', label: 'AV1 1080P', res: 1080 }, { kind: 'image', label: '封面', res: 0 }
+]});
+assert(fmtParse.valid && formatOptionLabel(fmtParse.data.options[0], 0) === 'AV1 1080P', 'D new format shown');
+assert(pickDefaultFormat(fmtParse.data, 1080, false, 'best').index === 0, 'D new format picked');
+const noLabelParse = normalizePythonParse({ key: 'k5', title: 'tag', options: [{ tag: 'H265', res: 720 }] });
+assert(noLabelParse.valid && formatOptionLabel(noLabelParse.data.options[0], 0) === 'H265', 'D missing label falls back to tag');
+
+// E. 已支持类型 Provider 正确映射
+const accRes = normalizePanAccounts([
+  { provider: 'baidu', loggedIn: true, canLogin: true, nickname: 'n' },
+  { provider: 'quark', canLogin: true }, { provider: 'uc', canLogin: true }
+]);
+assert(accRes.valid && accRes.accounts.length === 2 && accRes.warnings.length === 1, 'E allowed providers mapped, deferred hidden');
+assert(accRes.accounts[0].providerName === '百度网盘' && accRes.accounts[0].canLogin === true, 'E provider name/login from manifest');
+assert(accRes.accounts[1].providerName === '夸克网盘', 'E quark mapped');
+const det = normalizePanDetect({ shares: [
+  { provider: 'quark', url: 'https://pan.quark.cn/s/x' },
+  { provider: 'uc', url: 'https://drive.uc.cn/s/y' },
+  { provider: 'unknownNew', url: 'https://example.invalid/z' }
+]});
+assert(det.shares.length === 1 && det.shares[0].provider === 'quark', 'F unsupported provider degraded in detect');
+assert(normalizePanAccounts([{ provider: 'unknownNew' }, { provider: 'telegram' }]).accounts.length === 0, 'F unknown/deferred accounts hidden');
+
+// G/H. 能力开关驱动 UI 策略（运行时克隆，不改生成清单）
+const originalManifest = Capabilities.cached;
+try {
+  const m = JSON.parse(JSON.stringify(originalManifest));
+  m.engines.python.capabilities.hdr.allowed = false;
+  m.engines.python.capabilities.mediaAudio.interface = false;
+  m.engines.python.capabilities.parse.allowed = false;
+  m.providers.find((p) => p.id === 'baidu').allowed = false;
+  m.providers.push({ id: 'newdrive', name: '新网盘', iconFallback: 'drive', loginMethods: ['cookie'], directory: true, batch: true, resume: true, share: true, minEngineVersion: '1.1.0', deferred: false, deferReason: '', allowed: true, autoOpen: false });
+  m.providers.find((p) => p.id === 'telegram').allowed = true; // 暂缓标记仍优先
+  Capabilities.cached = m;
+  assert(Capabilities.settingAvailable('showHdr') === false, 'G disabled setting hidden');
+  assert(Capabilities.settingOptions('showHdr').length === 0, 'G disabled setting has no options');
+  assert(Capabilities.mediaAudioAllowed() === false, 'G disabled media audio no entry');
+  assert(Capabilities.taskActionAllowed('python', 'pause') === false, 'G disabled python action no entry');
+  assert(Capabilities.taskActionAllowed('python', 'cancel') === false, 'G disabled python cancel no entry');
+  assert(Capabilities.providerAllowed('newdrive') === true, 'E allowed new provider opened explicitly');
+  assert(Capabilities.providerAllowed('baidu') === false, 'G disabled provider hidden');
+  assert(Capabilities.providerAllowed('telegram') === false, 'G deferred provider stays closed even if allowed flag set');
+  assert(Capabilities.shareProviderNames().includes('新网盘') && !Capabilities.shareProviderNames().includes('百度网盘'), 'E dynamic provider names');
+  assert(Capabilities.providerLoginSummary().includes('新网盘（凭证粘贴）'), 'E dynamic login summary');
+  assert(Capabilities.providerLoginButtonLabel('pan123', false, false) === '登录', 'E cookie-only login button');
+  assert(Capabilities.providerFallbackLabel('pan123') === '粘贴登录凭证', 'E cookie-only fallback label');
+  assert(normalizePanAccounts([{ provider: 'newdrive', canLogin: true }]).accounts.length === 1, 'E new provider account mapped');
+  m.engines.go.available = false;
+  Capabilities.cached = m;
+  assert(Capabilities.goAvailable('1.1.0', null) === false, 'H go unavailable');
+  assert(Capabilities.taskActionAllowed('go', 'pause') === false, 'H go action hidden');
+  assert(Capabilities.goCommandSupported('ping', null) === false, 'H go command disabled');
+  assert(normalizePythonParse({ key: 'kh', title: '普通视频', options: [{ kind: 'video', label: '720P', res: 720 }] }).valid, 'H python video works without go');
+  assert(pickDefaultFormat(highParse.data, 720, false, 'best').index >= 0, 'H video selection works without go');
+} finally {
+  Capabilities.cached = originalManifest;
+}
+assert(Capabilities.settingAvailable('showHdr') === true && Capabilities.goAvailable('1.1.0', null) === true, 'G/H manifest restored');
+
+// I. 未知任务状态不丢数据、未知字段保留
+const unknownTasks = normalizePanTasksData({ updated: [
+  { ...raw, id: 'u1', status: 'future_state', futureField: 'keep' }
+], removed: ['gone', 7] });
+assert(unknownTasks.valid && unknownTasks.updated.length === 1 && unknownTasks.updated[0].id === 'u1', 'I unknown status task kept');
+assert(unknownTasks.updated[0].futureField === 'keep', 'I unknown field kept');
+assert(unknownTasks.warnings.length >= 1 && unknownTasks.removed.length === 1, 'I unknown status warned and removed filtered');
+
+// J. 旧任务迁移与重复启动幂等
+const storeJ = new DownloadStore();
+const firstJ = storeJ.migrate(legacyText);
+const secondJ = storeJ.migrate(firstJ);
+assert(secondJ === firstJ, 'J repeated migrate stable');
+const storeJ2 = new DownloadStore();
+const reloadedJ = storeJ2.load(secondJ);
+assert(reloadedJ.length === 1 && reloadedJ[0].id === 'p1' && storeJ2.serialize() === secondJ, 'J restart keeps data');
+
+// K. 不兼容协议明确报错
+const badParseNull = normalizePythonParse(null);
+assert(badParseNull.valid === false && badParseNull.error.includes('返回值必须是对象'), 'K null parse explicit error');
+const badParseOpts = normalizePythonParse({ options: '1080p' });
+assert(badParseOpts.valid === false && badParseOpts.error.includes('options 必须是数组'), 'K options type error explicit');
+const badParseOption = normalizePythonParse({ options: ['not-object'] });
+assert(badParseOption.valid === false && badParseOption.error.includes('必须是对象'), 'K option item error explicit');
+const badEvent = normalizePythonEvent({ event: 'progress', done: '5' });
+assert(badEvent.valid === false && badEvent.error.includes('done'), 'K event numeric type error explicit');
+const badEventNoName = normalizePythonEvent({ data: {} });
+assert(badEventNoName.valid === false && badEventNoName.error.includes('缺少 event'), 'K event missing name explicit');
+let settingsThrew = false;
+try {
+  normalizePanSettings({ maxConcurrent: 'two' });
+} catch (e) {
+  settingsThrew = String(e.message).includes('网盘设置协议不兼容');
+}
+assert(settingsThrew, 'K pan settings incompatible type explicit');
+
+// L. 终态/暂停任务不被迟到进度覆盖
+for (const terminal of [DownloadTaskState.Completed, DownloadTaskState.Failed, DownloadTaskState.Cancelled]) {
+  assert(isTerminalState(terminal) === true, 'L terminal detected');
+  assert(shouldAcceptDownloadProgress(terminal) === false, 'L terminal rejects late progress');
+}
+assert(shouldAcceptDownloadProgress(DownloadTaskState.Paused) === false, 'L paused rejects late progress');
+assert(shouldAcceptDownloadProgress(DownloadTaskState.Downloading) === true, 'L downloading accepts progress');
+assert(shouldAcceptGoProgress('completed') === false && shouldAcceptGoProgress('failed') === false &&
+  shouldAcceptGoProgress('cancelled') === false && shouldAcceptGoProgress('canceled') === false, 'L go terminal rejects late progress');
+assert(shouldAcceptGoProgress('running') === true && shouldAcceptGoProgress('queued') === true, 'L go active accepts progress');
 
 console.log('PASS test_compat: ' + passed + ' assertions');

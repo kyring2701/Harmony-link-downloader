@@ -109,3 +109,8 @@ export function isTerminalState(state: DownloadTaskState): boolean {
   return state === DownloadTaskState.Completed || state === DownloadTaskState.Failed ||
     state === DownloadTaskState.Cancelled;
 }
+
+/** 迟到进度事件是否仍可写入任务：终态与已暂停任务均不接受下载进度覆盖。 */
+export function shouldAcceptDownloadProgress(state: DownloadTaskState): boolean {
+  return !isTerminalState(state) && state !== DownloadTaskState.Paused;
+}

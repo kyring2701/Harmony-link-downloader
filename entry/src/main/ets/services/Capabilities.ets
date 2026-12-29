@@ -213,4 +213,285 @@ export class Capabilities {
     }
     return false;
   }
+
+  /** 设置项是否可用：描述存在且其能力五维全部满足。动态 UI 只展示可用项。 */
+  static settingAvailable(id: string): boolean {
+    const d = Capabilities.setting(id);
+    if (d === null) {
+      return false;
+    }
+    const e = d.capability.indexOf('.');
+    if (e > 0) {
+      return Capabilities.capabilityAllowed(d.capability.substring(0, e), d.capability.substring(e + 1));
+    }
+    if (d.capability === 'local') {
+      return true;
+    }
+    return Capabilities.capabilityAllowed('python', d.capability) ||
+      Capabilities.capabilityAllowed('go', d.capability);
+  }
+
+  /** 动态选项来自能力清单，平台策略只决定是否展示；禁用/未知设置返回空数组。 */
+  static settingOptions(id: string): (string | number)[] {
+    if (!Capabilities.settingAvailable(id)) {
+      return [];
+    }
+    const d = Capabilities.setting(id);
+    if (d === null || d.options === undefined) {
+      return [];
+    }
+    return d.options.slice();
+  }
+
+  static settingLabel(id: string): string {
+    const d = Capabilities.setting(id);
+    return d === null ? '' : d.label;
+  }
+
+  static settingDefault(id: string): string | number | boolean | null {
+    const d = Capabilities.setting(id);
+    return d === null ? null : d.default;
+  }
+
+  static settingAvailableList(): SettingDescriptor[] {
+    const out: SettingDescriptor[] = [];
+    const list = Capabilities.manifest().settings;
+    for (let i = 0; i < list.length; i++) {
+      if (Capabilities.settingAvailable(list[i].id)) {
+        out.push(list[i]);
+      }
+    }
+    return out;
+  }
+
+  static connectionOptions(): number[] {
+    const raw = Capabilities.settingOptions('connections');
+    const out: number[] = [];
+    for (let i = 0; i < raw.length; i++) {
+      if (typeof raw[i] === 'number') {
+        out.push(raw[i] as number);
+      }
+    }
+    return out;
+  }
+
+  static codecOptions(): string[] {
+    const raw = Capabilities.settingOptions('codecPref');
+    const out: string[] = [];
+    for (let i = 0; i < raw.length; i++) {
+      if (typeof raw[i] === 'string') {
+        out.push(raw[i] as string);
+      }
+    }
+    return out;
+  }
+
+  static audioQualityOptions(): string[] {
+    const raw = Capabilities.settingOptions('audioQuality');
+    const out: string[] = [];
+    for (let i = 0; i < raw.length; i++) {
+      if (typeof raw[i] === 'string') {
+        out.push(raw[i] as string);
+      }
+    }
+    return out;
+  }
+
+  /** 可展示的 Provider（显式 allowed 且非 deferred）；未知 Provider 永不出现。 */
+  static allowedProviders(): ProviderDescriptor[] {
+    const out: ProviderDescriptor[] = [];
+    const list = Capabilities.manifest().providers;
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i];
+      if (p.allowed && !p.deferred) {
+        out.push(p);
+      }
+    }
+    return out;
+  }
+
+  static providerName(id: string): string {
+    const p = Capabilities.provider(id);
+    return p === null ? id : p.name;
+  }
+
+  static providerLoginMethods(id: string): string[] {
+    const p = Capabilities.provider(id);
+    if (p === null || !p.allowed || p.deferred) {
+      return [];
+    }
+    return p.loginMethods.slice();
+  }
+
+  static providerCanLogin(id: string): boolean {
+    const methods = Capabilities.providerLoginMethods(id);
+    return methods.length > 0 && methods.indexOf('none') < 0;
+  }
+
+  static providerSupportsLoginMethod(id: string, method: string): boolean {
+    return Capabilities.providerLoginMethods(id).indexOf(method) >= 0;
+  }
+
+  /** 任务操作能力（暂停/恢复/取消/重试）由引擎能力与基线命令决定。 */
+  static taskActionAllowed(engineId: string, action: string): boolean {
+    const e = Capabilities.engine(engineId);
+    if (e === null || !e.available) {
+      return false;
+    }
+    if (engineId === 'python') {
+      if (!Capabilities.capabilityAllowed('python', 'parse')) {
+        return false;
+      }
+      return action === 'pause' || action === 'cancel' || action === 'resume' ||
+        action === 'retry' || action === 'cancelQueued';
+    }
+    if (engineId === 'go') {
+      let command = '';
+      if (action === 'pause') {
+        command = 'pause';
+      } else if (action === 'resume') {
+        command = 'resume';
+      } else if (action === 'cancel') {
+        command = 'removeMany';
+      } else if (action === 'retry') {
+        command = 'retryFailed';
+      } else {
+        return false;
+      }
+      const methods = e.baselineMethods !== undefined ? e.baselineMethods : e.methods;
+      return methods.indexOf(command) >= 0;
+    }
+    return false;
+  }
+
+  /** 可分享链接的 Provider 名称（仅 allowed 且非 deferred），用于动态输入提示。 */
+  static shareProviderNames(): string[] {
+    const out: string[] = [];
+    const list = Capabilities.allowedProviders();
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].share) {
+        out.push(list[i].name);
+      }
+    }
+    return out;
+  }
+
+  /** 需要账号登录的 Provider 名称（仅 allowed 且非 deferred）。 */
+  static loginProviderNames(): string[] {
+    const out: string[] = [];
+    const list = Capabilities.allowedProviders();
+    for (let i = 0; i < list.length; i++) {
+      if (Capabilities.providerCanLogin(list[i].id)) {
+        out.push(list[i].name);
+      }
+    }
+    return out;
+  }
+
+  static loginMethodLabel(method: string): string {
+    if (method === 'qr') {
+      return '扫码';
+    }
+    if (method === 'web') {
+      return '网页授权';
+    }
+    if (method === 'cookie') {
+      return '凭证粘贴';
+    }
+    if (method === 'phone') {
+      return '手机号';
+    }
+    if (method === 'token') {
+      return '令牌';
+    }
+    return '';
+  }
+
+  /** 由能力清单生成登录方式描述；不暴露暂缓/未授权 Provider。 */
+  static providerLoginSummary(): string {
+    const list = Capabilities.allowedProviders();
+    const parts: string[] = [];
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i];
+      if (!Capabilities.providerCanLogin(p.id)) {
+        continue;
+      }
+      const labels: string[] = [];
+      for (let j = 0; j < p.loginMethods.length; j++) {
+        const label = Capabilities.loginMethodLabel(p.loginMethods[j]);
+        if (label.length > 0) {
+          labels.push(label);
+        }
+      }
+      parts.push(p.name + '（' + labels.join(' / ') + '）');
+    }
+    if (parts.length === 0) {
+      return '当前没有开放的账号登录方式。';
+    }
+    return '登录方式：' + parts.join('；') + '。';
+  }
+
+  /** 账号主按钮文案：优先使用清单中的登录方式（扫码/网页），其余走凭证登录。 */
+  static providerLoginButtonLabel(id: string, loggedIn: boolean, qrActive: boolean): string {
+    if (qrActive) {
+      return '取消登录';
+    }
+    const methods = Capabilities.providerLoginMethods(id);
+    if (methods.indexOf('web') >= 0 && methods.indexOf('qr') < 0) {
+      return '网页登录';
+    }
+    return loggedIn ? '重新登录' : '登录';
+  }
+
+  static providerFallbackLabel(id: string): string {
+    const methods = Capabilities.providerLoginMethods(id);
+    if (methods.indexOf('qr') < 0 && methods.indexOf('web') < 0 && methods.indexOf('cookie') >= 0) {
+      return '粘贴登录凭证';
+    }
+    return '网页登录 / 手动粘贴凭证';
+  }
+
+  /** 媒体后处理（音频转换/提取）能力：缺失时下载保持原文件，不提供不可用入口。 */
+  static mediaAudioAllowed(): boolean {
+    return Capabilities.capabilityAllowed('python', 'mediaAudio') &&
+      Capabilities.capabilityAllowed('python', 'mediaCaps');
+  }
+
+}
+
+/** 编码偏好的本地展示文案；未知值保持原样，由清单决定是否可选。 */
+export function codecOptionLabel(value: string): string {
+  if (value === 'compat') {
+    return '兼容';
+  }
+  if (value === 'quality') {
+    return '画质';
+  }
+  if (value === 'best') {
+    return '体积';
+  }
+  if (value === 'h264') {
+    return 'H.264';
+  }
+  if (value === 'h265') {
+    return 'H.265';
+  }
+  if (value === 'av1') {
+    return 'AV1';
+  }
+  if (value === 'vp9') {
+    return 'VP9';
+  }
+  return value;
+}
+
+/** 音频质量偏好的本地展示文案；未知值保持原样。 */
+export function audioQualityOptionLabel(value: string): string {
+  if (value === 'best') {
+    return '高音质（优先无损）';
+  }
+  if (value === 'compact') {
+    return '省流量（较小体积）';
+  }
+  return value;
 }

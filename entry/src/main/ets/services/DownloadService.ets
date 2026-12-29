@@ -8,12 +8,14 @@ import {
   DownloadTask,
   DownloadTaskState,
   DownloadTaskSource,
-  isTerminalState
+  isTerminalState, shouldAcceptDownloadProgress
 } from '../models/DownloadTask';
 import { DownloadStore } from '../stores/DownloadStore';
 import { PythonBridge } from './PythonBridge';
 import { ExportService } from './ExportService';
 import { MediaService } from './MediaService';
+import { Capabilities } from './Capabilities';
+import { normalizePythonPollReply, normalizePythonEvent, normalizePythonDownload } from './RuntimeCompat';
 
 export interface DownloadResult {
   taskId: string;
@@ -146,7 +148,7 @@ export class DownloadService {
   /** 轮询桥接事件：解析事件交回 UI，下载事件由服务消费。 */
   pollEvents(): void {
     try {
-      const reply = this.bridge.poll();
+      const reply = normalizePythonPollReply(this.bridge.poll() as Object);
       if (!reply.ok) {
         this.onStatus('轮询失败: ' + (reply.error ?? '未知错误'));
         return;
@@ -161,7 +163,13 @@ export class DownloadService {
     }
   }
 
-  private handleEvent(ev: PortEvent): void {
+  private handleEvent(raw: PortEvent): void {
+    const norm = normalizePythonEvent(raw as Object);
+    if (!norm.valid || norm.event === null) {
+      this.onStatus('事件协议错误: ' + norm.error);
+      return;
+    }
+    const ev = norm.event;
     if (ev.event === 'parsed') {
       this.onParsed(ev);
     } else if (ev.event === 'progress') {
@@ -225,6 +233,10 @@ export class DownloadService {
     }
     const task = this.store.get(taskId);
     if (!task) {
+      return;
+    }
+    // 终态/已暂停任务不接受迟到的进度事件，防止已完成/已取消任务被覆盖回下载中。
+    if (!shouldAcceptDownloadProgress(task.state)) {
       return;
     }
     const done = ev.done ?? 0;
@@ -297,6 +309,9 @@ export class DownloadService {
   private handlePaused(data: PortData, taskId: string): void {
     const id = taskId.length > 0 ? taskId : this.activeTaskId;
     const task = id.length > 0 ? this.store.get(id) : null;
+    if (task && isTerminalState(task.state)) {
+      return;
+    }
     if (id.length > 0) {
       const dir = data.task_dir ?? '';
       this.store.update(id, {
@@ -340,9 +355,15 @@ export class DownloadService {
     return '';
   }
 
-  private async handleDownload(data: PortData, taskId: string): Promise<void> {
+  private async handleDownload(raw: PortData, taskId: string): Promise<void> {
     const id = taskId.length > 0 ? taskId : this.activeTaskId;
     const task = id.length > 0 ? this.store.get(id) : null;
+    if (task && isTerminalState(task.state)) {
+      return;
+    }
+    const normalized = normalizePythonDownload(raw as Object);
+    const data: PortData = (normalized.valid && normalized.data !== null) ? normalized.data :
+      { error: '协议不兼容: ' + normalized.error };
     if (data.error) {
       const message = data.error;
       const cancelled = data.cancelled === true;
@@ -379,16 +400,7 @@ export class DownloadService {
     const optIndex = typeof data.index === 'number' ? data.index : (task ? task.optionIndex : 0);
     const choice = (typeof data.choice === 'string' && data.choice.length > 0) ? data.choice : (task ? task.choice : '');
     const title = data.title ?? (task ? task.title : (this.activeTitle.length > 0 ? this.activeTitle : '未命名'));
-    const rawSubs = data.subs as Object[] | undefined;
-    const parsedSubs: SubFile[] = [];
-    if (rawSubs) {
-      for (let i = 0; i < rawSubs.length; i++) {
-        const sub = rawSubs[i] as SubFile;
-        if (sub.path) {
-          parsedSubs.push(sub);
-        }
-      }
-    }
+    const parsedSubs: SubFile[] = data.subFiles ?? [];
     let files = data.files ?? [];
     const note = data.note ?? '';
     let taskStatus = '已完成';
@@ -397,7 +409,7 @@ export class DownloadService {
     let merged = false;
     let mergeError = '';
     const convert = this.convertOf(choice);
-    if (files.length === 1 && (convert === 'm4a' || convert === 'mp3' || convert === 'flac')) {
+    if (files.length === 1 && (convert === 'm4a' || convert === 'mp3' || convert === 'flac') && Capabilities.mediaAudioAllowed()) {
       const source = files[0];
       const dir = data.task_dir ?? (task ? task.outDir : '');
       if (id.length > 0) {

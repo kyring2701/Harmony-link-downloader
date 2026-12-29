@@ -120,6 +120,8 @@ export interface PortData extends VideoInfo {
   videos?: VideoInfo[];
   playlist?: PlaylistInfo;
   files?: string[];
+  /** 下载完成返回的字幕文件对象（与解析阶段的字幕字符串列表分开，避免类型冲突）。 */
+  subFiles?: SubFile[];
   task_dir?: string;
   note?: string;
   cancelled?: boolean;

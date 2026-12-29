@@ -12,9 +12,15 @@ import {
   PanSaveSettingsParams
 } from '../models/PanModels';
 import { PanBridge } from './PanBridge';
-import { normalizePanTask } from './TaskCompat';
+import { normalizePanTask, shouldAcceptGoProgress } from './TaskCompat';
 import { Capabilities } from './Capabilities';
 import { AssetKeyAccess, resolveMasterKey } from './AssetKeyPolicy';
+import {
+  normalizePanAccount, normalizePanAccounts, normalizePanAddTasks, normalizePanDetect,
+  normalizePanEntries, normalizePanOpenResult, normalizePanProgress, normalizePanQRPoll,
+  normalizePanQRView, normalizePanRemoval, normalizePanSettings, normalizePanTaskList,
+  normalizePanTasksData
+} from './RuntimeCompat';
 
 const PAN_KEY_ALIAS = 'com.videodl.app.pan.master.v1';
 
@@ -110,67 +116,64 @@ export class PanService {
       this.ready = true;
     };
     b.onTasks = (data: PanTasksData) => {
-      const updated = data.updated;
-      if (updated !== undefined && updated !== null) {
-        for (let i = 0; i < updated.length; i++) {
-          const norm = normalizePanTask(updated[i]);
-          if (!norm.valid || norm.task === null) {
-            this.onNotice('忽略无效网盘任务: ' + norm.errors.join('; '));
-            continue;
-          }
-          const incoming = norm.task;
-          const prev = this.tasks.get(incoming.id);
-          this.tasks.set(incoming.id, incoming);
-          const item = this.progress.get(incoming.id);
-          if (item !== undefined && (incoming.status === 'running' || incoming.status === 'queued')) {
-            incoming.downloaded = item.downloaded;
-            incoming.size = item.size > 0 ? item.size : incoming.size;
-            incoming.speed = item.speed;
-            incoming.eta = item.eta;
-          }
-          if (incoming.status === 'completed' || incoming.status === 'failed') {
-            if (prev === undefined || prev.status !== incoming.status) {
-              this.onTaskFinished(incoming);
-            }
+      const norm = normalizePanTasksData(data as Object);
+      if (!norm.valid) {
+        this.onNotice('任务事件协议错误: ' + norm.error);
+        return;
+      }
+      for (let i = 0; i < norm.updated.length; i++) {
+        const incoming = norm.updated[i];
+        const prev = this.tasks.get(incoming.id);
+        this.tasks.set(incoming.id, incoming);
+        const item = this.progress.get(incoming.id);
+        if (item !== undefined && (incoming.status === 'running' || incoming.status === 'queued')) {
+          incoming.downloaded = item.downloaded;
+          incoming.size = item.size > 0 ? item.size : incoming.size;
+          incoming.speed = item.speed;
+          incoming.eta = item.eta;
+        }
+        if (incoming.status === 'completed' || incoming.status === 'failed') {
+          if (prev === undefined || prev.status !== incoming.status) {
+            this.onTaskFinished(incoming);
           }
         }
       }
-      const removed = data.removed;
-      if (removed !== undefined && removed !== null) {
-        for (let i = 0; i < removed.length; i++) {
-          this.removedIds.add(removed[i]);
-          this.tasks.delete(removed[i]);
-          this.progress.delete(removed[i]);
-        }
-        if (removed.length > 0) {
-          this.onTaskRemoved();
-        }
+      for (let i = 0; i < norm.warnings.length; i++) {
+        this.onNotice(norm.warnings[i]);
+      }
+      for (let i = 0; i < norm.removed.length; i++) {
+        this.removedIds.add(norm.removed[i]);
+        this.tasks.delete(norm.removed[i]);
+        this.progress.delete(norm.removed[i]);
+      }
+      if (norm.removed.length > 0) {
+        this.onTaskRemoved();
       }
       this.emitChanged();
     };
     b.onProgress = (data: PanProgressData) => {
-      const items = data.items;
-      if (items !== undefined && items !== null) {
-        for (let i = 0; i < items.length; i++) {
-          const p = items[i];
-          const t = this.tasks.get(p.id);
-          if (t === undefined || t.status === 'completed' || t.status === 'failed' ||
-            t.status === 'canceled' || t.status === 'cancelled') {
-            // 终态任务不接受迟到/压缩合并后的旧进度，防止界面回退成下载中
-            continue;
-          }
-          this.progress.set(p.id, p);
-          if (t !== undefined) {
-            t.downloaded = p.downloaded;
-            if (p.size > 0) {
-              t.size = p.size;
-            }
-            t.speed = p.speed;
-            t.eta = p.eta;
-            t.conns = p.conns;
-            t.phase = p.phase.length > 0 ? p.phase : t.phase;
-          }
+      const norm = normalizePanProgress(data as Object);
+      if (!norm.valid || norm.data === null) {
+        this.onNotice('进度事件协议错误: ' + norm.error);
+        return;
+      }
+      const items = norm.data.items;
+      for (let i = 0; i < items.length; i++) {
+        const p = items[i];
+        const t = this.tasks.get(p.id);
+        // 终态任务（completed/failed/cancelled/canceled）不接受迟到进度，防止界面回退成下载中
+        if (t === undefined || !shouldAcceptGoProgress(t.status)) {
+          continue;
         }
+        this.progress.set(p.id, p);
+        t.downloaded = p.downloaded;
+        if (p.size > 0) {
+          t.size = p.size;
+        }
+        t.speed = p.speed;
+        t.eta = p.eta;
+        t.conns = p.conns;
+        t.phase = p.phase.length > 0 ? p.phase : t.phase;
       }
       this.emitChanged();
     };
@@ -204,6 +207,9 @@ export class PanService {
     };
     b.onXunleiWeb = (req: PanXunleiWeb) => {
       this.onXunleiWeb(req);
+    };
+    b.onProtocolError = (message: string) => {
+      this.onNotice(message);
     };
   }
 
@@ -269,32 +275,34 @@ export class PanService {
     this.ready = true;
     // 复用原版设置与任务持久化：应用重启后重新同步队列
     try {
-      const s = await this.call('getSettings', new Object(), 10000) as PanSettings;
-      if (s !== undefined && s !== null) {
-        this.settings = s;
-      }
+      const s = await this.call('getSettings', new Object(), 10000);
+      this.settings = normalizePanSettings(s);
     } catch (e) {
       // 设置读取失败不阻断引擎使用
     }
     try {
-      const listed = await this.call('listTasks', new Object(), 15000) as PanTaskView[];
-      if (Array.isArray(listed)) {
-        for (let i = 0; i < listed.length; i++) {
-          const norm = normalizePanTask(listed[i]);
-          if (norm.valid && norm.task !== null) {
-            this.tasks.set(norm.task.id, norm.task);
-          } else {
-            this.onNotice('忽略无效网盘任务: ' + norm.errors.join('; '));
-          }
+      const listed = await this.call('listTasks', new Object(), 15000);
+      const normList = normalizePanTaskList(listed);
+      if (normList.valid) {
+        for (let i = 0; i < normList.updated.length; i++) {
+          this.tasks.set(normList.updated[i].id, normList.updated[i]);
         }
+        for (let i = 0; i < normList.warnings.length; i++) {
+          this.onNotice(normList.warnings[i]);
+        }
+      } else {
+        this.onNotice('任务列表协议错误: ' + normList.error);
       }
     } catch (e) {
       // 队列同步失败下一次事件/操作会重试
     }
     try {
-      const accs = await this.call('accounts', new Object(), 10000) as PanAccount[];
-      if (Array.isArray(accs)) {
-        this.accounts = accs.filter((a: PanAccount): boolean => a.provider !== 'uc' && a.provider !== 'xunlei');
+      const accs = await this.call('accounts', new Object(), 10000);
+      const normAcc = normalizePanAccounts(accs);
+      if (normAcc.valid) {
+        this.accounts = normAcc.accounts;
+      } else {
+        this.onNotice('账号列表协议错误: ' + normAcc.error);
       }
     } catch (e) {
     }
@@ -455,7 +463,7 @@ export class PanService {
 
   async detect(text: string): Promise<PanDetectResult> {
     const p: PanDetectParams = { text: text };
-    return await this.call('detect', p, 15000) as PanDetectResult;
+    return normalizePanDetect(await this.call('detect', p, 15000));
   }
 
   async openShare(link: PanShareLink, pwd: string): Promise<PanOpenResult> {
@@ -463,23 +471,23 @@ export class PanService {
     const p: PanOpenShareParams = { link: link, pwd: pwd };
     // BT 磁力/种子元数据最多等待约 3 分钟
     const timeout = link.provider === 'torrent' ? 200000 : 45000;
-    return await this.call('openShare', p, timeout) as PanOpenResult;
+    return normalizePanOpenResult(await this.call('openShare', p, timeout));
   }
 
   async listDir(sessionId: string, dirId: string): Promise<PanEntry[]> {
     const p: PanListDirParams = { sessionId: sessionId, dirId: dirId };
-    return await this.call('listDir', p, 45000) as PanEntry[];
+    return normalizePanEntries(await this.call('listDir', p, 45000));
   }
 
   async listTree(sessionId: string, dirIds: string[]): Promise<PanEntry[]> {
     const p: PanListTreeParams = { sessionId: sessionId, dirIds: dirIds };
-    return await this.call('listTree', p, 45000) as PanEntry[];
+    return normalizePanEntries(await this.call('listTree', p, 45000));
   }
 
   async loginToken(provider: string, token: string): Promise<PanAccount> {
     this.assertProviderOpen(provider);
     const p: PanLoginTokenParams = { provider: provider, token: token };
-    const acc = await this.call('loginToken', p, 45000) as PanAccount;
+    const acc = normalizePanAccount(await this.call('loginToken', p, 45000));
     await this.refreshAccounts();
     return acc;
   }
@@ -499,7 +507,7 @@ export class PanService {
 
   async addShareTasks(sessionId: string, entries: PanEntry[], saveDir: string, repeatBatch: string): Promise<PanAddTasksResult> {
     const p: PanAddTasksParams = { sessionId: sessionId, entries: entries, saveDir: saveDir, repeatBatch: repeatBatch };
-    return await this.call('addShareTasks', p, 45000) as PanAddTasksResult;
+    return normalizePanAddTasks(await this.call('addShareTasks', p, 45000));
   }
 
   async closeShare(sessionId: string): Promise<void> {
@@ -525,7 +533,7 @@ export class PanService {
 
   async removeTasks(ids: string[], deleteFile: boolean): Promise<PanRemovalReport> {
     const p: PanRemoveManyParams = { ids: ids, deleteFile: deleteFile };
-    return await this.call('removeMany', p, 45000) as PanRemovalReport;
+    return normalizePanRemoval(await this.call('removeMany', p, 45000));
   }
 
   async pauseAll(): Promise<void> {
@@ -549,28 +557,33 @@ export class PanService {
   }
 
   async retryFailed(): Promise<number> {
-    const n = await this.call('retryFailed', new Object(), 10000) as number;
-    return n ?? 0;
+    const n = await this.call('retryFailed', new Object(), 10000);
+    if (typeof n !== 'number' || !isFinite(n as number)) {
+      throw new Error('重试返回协议不兼容: 期望数值');
+    }
+    return n as number;
   }
 
   async refreshAccounts(): Promise<PanAccount[]> {
-    const res = await this.call('accounts', new Object(), 10000) as PanAccount[];
-    if (Array.isArray(res)) {
-      this.accounts = res.filter((a: PanAccount): boolean => a.provider !== 'uc' && a.provider !== 'xunlei');
-      this.emitChanged();
+    const norm = normalizePanAccounts(await this.call('accounts', new Object(), 10000));
+    if (!norm.valid) {
+      this.onNotice('账号列表协议错误: ' + norm.error);
+      return this.accounts;
     }
+    this.accounts = norm.accounts;
+    this.emitChanged();
     return this.accounts;
   }
 
   async startQR(provider: string): Promise<PanQRView> {
     this.assertProviderOpen(provider);
     const p: PanProviderParams = { provider: provider };
-    return await this.call('startQR', p, 45000) as PanQRView;
+    return normalizePanQRView(await this.call('startQR', p, 45000));
   }
 
   async pollQR(provider: string, qrId: string): Promise<PanQRPoll> {
     const p: PanPollQRParams = { provider: provider, qrId: qrId };
-    return await this.call('pollQR', p, 45000) as PanQRPoll;
+    return normalizePanQRPoll(await this.call('pollQR', p, 45000));
   }
 
   async logout(provider: string): Promise<void> {
@@ -581,7 +594,7 @@ export class PanService {
 
   async refreshAccount(provider: string, force: boolean): Promise<PanAccount> {
     const p: PanRefreshAccountParams = { provider: provider, force: force };
-    return await this.call('refreshAccount', p, 30000) as PanAccount;
+    return normalizePanAccount(await this.call('refreshAccount', p, 30000));
   }
 
   async submitCaptcha(id: string, code: string): Promise<void> {

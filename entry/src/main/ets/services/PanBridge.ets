@@ -32,6 +32,7 @@ export class PanBridge {
   onCleanupWarning: (data: Object) => void = () => {};
   onFatal: (message: string) => void = () => {};
   onXunleiWeb: (req: PanXunleiWeb) => void = () => {};
+  onProtocolError: (message: string) => void = () => {};
   private pending: Map<number, PanPending> = new Map<number, PanPending>();
 
   initEngine(dataDir: string, downloadDir: string, version: string, accountKeyHex: string): string {
@@ -78,10 +79,15 @@ export class PanBridge {
         }
         total++;
         try {
-          const msg = JSON.parse(line) as PanWireMessage;
-          this.consume(msg);
+          const parsed = JSON.parse(line) as Object;
+          if (parsed === null || parsed === undefined || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            this.onProtocolError('事件协议解析失败: 消息必须是对象');
+            continue;
+          }
+          this.consume(parsed as PanWireMessage);
         } catch (e) {
-          // 单行异常不阻断其它原版回复和关键事件
+          // 单行异常不阻断其它原版回复和关键事件，但明确上报，便于诊断协议不兼容
+          this.onProtocolError('事件协议解析失败: 非合法 JSON');
         }
       }
       if (raw.split('\n').length < 256) {
@@ -97,15 +103,27 @@ export class PanBridge {
       if (wait !== undefined) {
         this.pending.delete(msg.id);
         clearTimeout(wait.timer);
-        if (msg.error !== undefined && msg.error.length > 0) {
-          wait.reject(new Error(msg.error));
-        } else {
+        if (msg.error !== undefined && msg.error !== null) {
+          if (typeof msg.error !== 'string') {
+            wait.reject(new Error('网盘接口错误字段类型不兼容'));
+            return;
+          }
+          if (msg.error.length > 0) {
+            wait.reject(new Error(msg.error));
+            return;
+          }
+        }
+        {
           wait.resolve(msg.result !== undefined && msg.result !== null ? msg.result : new Object());
         }
       }
       return;
     }
     const event = msg.event ?? '';
+    if (msg.event !== undefined && msg.event !== null && typeof msg.event !== 'string') {
+      this.onProtocolError('事件协议解析失败: event 必须是字符串');
+      return;
+    }
     const data = msg.data ?? new Object();
     switch (event) {
       case 'ready': {

@@ -36,6 +36,7 @@ interface RawTask {
   optionIndex?: number;
   optionTag?: string;
   choice?: string;
+  pick?: string;
   wantSubs?: boolean;
   videoKey?: string;
   platform?: string;
@@ -123,6 +124,7 @@ function normalize(raw: RawTask, index: number): DownloadTask {
     optionIndex: raw.optionIndex ?? 0,
     optionTag: raw.optionTag ?? '',
     choice: raw.choice ?? '',
+    pick: raw.pick ?? '',
     wantSubs: raw.wantSubs,
     videoKey: raw.videoKey ?? '',
     platform: raw.platform ?? '',
@@ -163,6 +165,7 @@ function applyPatch(task: DownloadTask, patch: DownloadTaskPatch): DownloadTask 
     optionIndex: patch.optionIndex ?? task.optionIndex,
     optionTag: patch.optionTag ?? task.optionTag,
     choice: patch.choice ?? task.choice,
+    pick: patch.pick ?? task.pick ?? '',
     wantSubs: patch.wantSubs ?? task.wantSubs,
     videoKey: patch.videoKey ?? task.videoKey ?? '',
     platform: patch.platform ?? task.platform ?? '',

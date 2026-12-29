@@ -44,6 +44,29 @@ export class DownloadService {
   saveDir: string = '';
   private mediaBusy: boolean = false;
   private mediaCancel: boolean = false;
+  /** 仅 Wi-Fi / 省流量策略阻断新任务启动；连接恢复 Wi-Fi 后恢复调度。 */
+  private networkBlocked: boolean = false;
+  private networkNotice: string = '';
+
+  setNetworkBlocked(blocked: boolean, notice: string = ''): void {
+    const changed = this.networkBlocked !== blocked;
+    this.networkBlocked = blocked;
+    this.networkNotice = notice;
+    if (blocked) {
+      if (changed && this.busy) {
+        this.onStatus(notice.length > 0 ? notice : '当前网络策略已暂停新下载，等待 Wi-Fi');
+      }
+      return;
+    }
+    if (changed) {
+      this.onStatus(this.networkNotice.length > 0 ? '已连接 Wi-Fi，继续下载队列' : '网络已恢复，继续下载队列');
+      this.pump();
+    }
+  }
+
+  isNetworkBlocked(): boolean {
+    return this.networkBlocked;
+  }
 
   onTasksChanged: () => void = () => {};
   onActiveChanged: () => void = () => {};
@@ -744,7 +767,7 @@ export class DownloadService {
   }
 
   /** 新建任务并加入统一队列。 */
-  enqueue(info: VideoInfo, optIndex: number, fallbackUrl: string): string {
+  enqueue(info: VideoInfo, optIndex: number, fallbackUrl: string, pick: string = ''): string {
     const now = Date.now();
     const id = 'py-' + now.toString(36) + '-' + Math.floor(Math.random() * 46656).toString(36);
     const opts = info.options ?? [];
@@ -765,6 +788,8 @@ export class DownloadService {
         contentType = 'image';
       } else if (chosen.kind === 'text') {
         contentType = 'text';
+      } else if (chosen.kind === 'gallery') {
+        contentType = 'gallery';
       }
     }
     const sourceUrl = (info.url && info.url.length > 0) ? info.url : fallbackUrl;
@@ -802,6 +827,7 @@ export class DownloadService {
       optionIndex: optIndex,
       optionTag: optionTag,
       choice: choice,
+      pick: pick,
       wantSubs: this.wantSubs,
       videoKey: info.video_key ?? '',
       platform: info.platform ?? '',
@@ -847,7 +873,7 @@ export class DownloadService {
     }
     const wantSubs = task.wantSubs !== undefined ? task.wantSubs : this.wantSubs;
     const ack = this.bridge.download(task.parseKey, task.optionIndex, wantSubs, task.outDir, task.id,
-      task.optionTag, task.choice);
+      task.optionTag, task.choice, task.pick ?? '');
     const outcome = classifyStartAck(ack.ok, ack.error ?? '');
     if (outcome !== 'started') {
       if (outcome === 'rejected') {
@@ -901,7 +927,7 @@ export class DownloadService {
     const wantSubs = task.wantSubs !== undefined ? task.wantSubs : this.wantSubs;
     const ack = this.bridge.restartDownload(task.sourceUrl, task.optionIndex, task.optionTag,
       wantSubs, task.outDir, task.id, task.choice, task.videoKey ?? '', task.title,
-      task.platform ?? '', task.uploader ?? '', task.duration ?? 0);
+      task.platform ?? '', task.uploader ?? '', task.duration ?? 0, task.pick ?? '');
     const outcome = classifyStartAck(ack.ok, ack.error ?? '');
     if (outcome !== 'started') {
       if (outcome === 'rejected') {
@@ -936,6 +962,9 @@ export class DownloadService {
       return;
     }
     if (this.queuePausedAll) {
+      return;
+    }
+    if (this.networkBlocked) {
       return;
     }
     while (this.queue.length > 0) {

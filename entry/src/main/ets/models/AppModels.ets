@@ -45,6 +45,8 @@ export interface VideoInfo {
   comment_count?: number;
   danmaku?: boolean;
   images?: Object[];
+  /** 图文帖原图集合（来自上游 vd_gallery；1 基序号用于 bridge pick）。 */
+  vd_gallery?: GalleryImage[];
   series_url?: string;
   /** 原版后续新增的顶层/视频字段原样保留，UI 可按需读取。 */
   extra?: Record<string, Object>;
@@ -304,4 +306,16 @@ export interface SettingsRec {
   audioQuality?: string;
   speedLimitKB?: number;
   proxy?: string;
+  wifiOnly?: boolean;
+  dataSaver?: boolean;
+  fontScale?: number;
+}
+
+export interface GalleryImage {
+  url: string;
+  thumb: string;
+  ext: string;
+  live: boolean;
+  width: number;
+  height: number;
 }

@@ -271,4 +271,28 @@ const callsOf = (bridge, m) => bridge.calls.filter((c) => c.m === m);
   svc.pollEvents();
   assert(store.get('j').state === DownloadTaskState.Failed && store.get('j').resumeMode === 'failed', 'error result marked failed');
 }
+// 11) R6：图文选图随任务保存并传给 bridge；仅 Wi-Fi 阻断期间不启动，恢复后自动调度。
+{
+  const { bridge, store, svc } = makeService({}, []);
+  svc.setNetworkBlocked(true, '等待 Wi-Fi');
+  const id = svc.enqueue({
+    key: 'parse:g', title: 'Gallery', platform: 'Test', url: 'https://example.test/g',
+    options: [{ choice: 'c-gal', tag: '图文', kind: 'gallery' }],
+    vd_gallery: [{ url: 'https://img.test/1.jpg', thumb: '', ext: 'jpg', live: false, width: 100, height: 100 }]
+  }, 0, '', '1,3');
+  const t = store.get(id);
+  assert(t.pick === '1,3' && t.contentType === 'gallery', 'gallery pick/contentType saved', t);
+  assert(callsOf(bridge, 'download').length === 0 && t.state === DownloadTaskState.Queued, 'network block queues without start');
+  svc.setNetworkBlocked(false, '');
+  const d = callsOf(bridge, 'download');
+  assert(d.length === 1 && d[0].args[7] === '1,3', 'pick passed to bridge download', d);
+  assert(svc.busy === true && store.get(id).state === DownloadTaskState.Queued, 'queued task starts after Wi-Fi returns');
+}
+{
+  const { bridge, store, svc } = makeService({}, [{ id: 'r', extra: { pick: '2,4', resumeMode: 'reparse', resumeToken: '' } }]);
+  svc.restore();
+  const r = callsOf(bridge, 'restart');
+  assert(r.length === 1 && r[0].args[12] === '2,4', 'pick passed to restartDownload', r);
+  assert(store.get('r').state === DownloadTaskState.Resolving, 'restart task started');
+}
 console.log('PASS test_resume_service: ' + passed + ' assertions');

@@ -18,11 +18,11 @@
     },
     {
       "name": "ds_page_bg",
-      "value": "#10131C"
+      "value": "#000000"
     },
     {
       "name": "ds_card_bg",
-      "value": "#191E2B"
+      "value": "#0A0C12"
     },
     {
       "name": "ds_selected_bg",
@@ -30,11 +30,11 @@
     },
     {
       "name": "ds_chip_bg",
-      "value": "#232A3A"
+      "value": "#141821"
     },
     {
       "name": "ds_input_bg",
-      "value": "#10131C"
+      "value": "#05070C"
     },
     {
       "name": "ds_text_primary",
@@ -66,11 +66,11 @@
     },
     {
       "name": "ds_divider",
-      "value": "#2A3142"
+      "value": "#222838"
     },
     {
       "name": "ds_divider_soft",
-      "value": "#232A3A"
+      "value": "#171B24"
     },
     {
       "name": "ds_success",

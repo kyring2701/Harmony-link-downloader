@@ -6,7 +6,9 @@ import { fileIo as fs, picker, fileUri } from '@kit.CoreFileKit';
 import { webview } from '@kit.ArkWeb';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { util } from '@kit.ArkTS';
-import { applyThemeMode, normalizeThemeMode, THEME_CHOICES, ThemeChoice, THEME_SYSTEM } from '../utils/Theme';
+import { applyThemeMode, applyFontScale, normalizeThemeMode, THEME_CHOICES, ThemeChoice, THEME_SYSTEM } from '../utils/Theme';
+import { FONT_SCALE_CHOICES, FontScaleChoice, normalizeFontScale } from '../utils/Appearance';
+import { currentNetworkSnapshot, wifiOnlyAllows, networkPolicyNotice } from '../services/NetworkPolicy';
 import { PY_REV } from '../generated/PythonRev';
 import { Capabilities, codecOptionLabel, audioQualityOptionLabel } from '../services/Capabilities';
 
@@ -31,7 +33,8 @@ import {
   SectionRec,
   CountRec,
   SubFile,
-  SettingsRec
+  SettingsRec,
+  GalleryImage
 } from '../models/AppModels';
 import {
   DownloadTask,
@@ -198,6 +201,14 @@ struct Index {
   @State showHdr: boolean = true;
   @State wantSubs: boolean = true;
   @State themeMode: string = THEME_SYSTEM;
+  @State fontScale: number = 1.0;
+  @State wifiOnly: boolean = false;
+  @State dataSaver: boolean = false;
+  @State networkBlockedNotice: string = '';
+  @State galleryOpen: boolean = false;
+  @State galleryCard: number = -1;
+  @State galleryPicked: number[] = [];
+  @State galleryPicks: string[] = [];
   @State saveDir: string = '';
   @State defaultRes: number = 0;
   @State audioOnly: boolean = false;
@@ -350,6 +361,9 @@ struct Index {
   private loginPollBusy: boolean = false;
   private loginPollAttempts: number = 0;
   private updateTimer: number = -1;
+  private networkCheckedAt: number = 0;
+  private networkIsWifi: boolean = false;
+  private networkKnown: boolean = false;
 
   aboutToAppear(): void {
     this.bridge = this.service.bridge;
@@ -388,6 +402,7 @@ struct Index {
     try {
       this.loadSettings();
       applyThemeMode(getContext(this), this.themeMode);
+      applyFontScale(getContext(this), this.fontScale);
       this.loadTasks();
       const ctx = getContext(this);
       const filesDir = ctx.filesDir;
@@ -435,6 +450,7 @@ struct Index {
       this.service.wantSubs = this.wantSubs;
       this.loginService.filesDir = filesDir;
       this.service.attachContext(ctx as common.UIAbilityContext);
+      this.refreshNetworkPolicy(true);
       this.service.restore();
       this.tasks = this.store.list();
       this.status = '就绪，粘贴链接开始解析';
@@ -508,7 +524,31 @@ struct Index {
     if (!this.ready) {
       return;
     }
+    this.refreshNetworkPolicy(false);
     this.service.pollEvents();
+  }
+
+  /** 周期读取默认网络承载；策略变化时才更新服务与提示，避免重复调度。 */
+  private refreshNetworkPolicy(force: boolean): void {
+    const now = Date.now();
+    if (!force && now - this.networkCheckedAt < 1000) {
+      return;
+    }
+    this.networkCheckedAt = now;
+    const snap = currentNetworkSnapshot();
+    this.networkKnown = snap.known;
+    this.networkIsWifi = snap.known && snap.connected && snap.wifi;
+    const wifiOnly = this.wifiOnly || this.dataSaver;
+    const blocked = !wifiOnlyAllows(snap, wifiOnly);
+    const notice = networkPolicyNotice(snap, wifiOnly);
+    const changed = this.networkBlockedNotice !== notice;
+    this.networkBlockedNotice = blocked ? notice : '';
+    this.service.setNetworkBlocked(blocked, notice);
+    if (blocked && changed) {
+      if (this.panReady) {
+        this.panPauseAll();
+      }
+    }
   }
 
   private bindService(): void {
@@ -872,6 +912,7 @@ struct Index {
   private extractMany(urls: string[], autoQueue: boolean = false): void {
     this.cards = [];
     this.selIndices = [];
+    this.galleryPicks = [];
     this.files = [];
     this.subtitleFiles = [];
     this.note = '';
@@ -889,7 +930,7 @@ struct Index {
     this.parseNext();
   }
 
-  private startDownload(info: VideoInfo, optIndex: number): void {
+  private startDownload(info: VideoInfo, optIndex: number, cardIndex: number = -1): void {
     if (!this.ready) {
       this.status = '解析服务尚未就绪';
       return;
@@ -904,14 +945,124 @@ struct Index {
       this.status = formatError;
       return;
     }
+    const chosen = (info.options ?? [])[optIndex];
+    if (this.dataSaver && !this.networkIsWifi) {
+      const kind = chosen?.kind ?? '';
+      if (kind === 'video' || kind === '' || kind === 'gallery+live') {
+        this.status = '省流量模式：当前网络下视频等待 Wi-Fi；可切换音频或图文档位，或连接 Wi-Fi 后下载';
+        return;
+      }
+    }
     this.files = [];
     this.subtitleFiles = [];
     this.note = '';
     this.lastTitle = '';
-    const id = this.service.enqueue(info, optIndex, this.url);
+    const pick = chosen?.kind === 'gallery' || chosen?.kind === 'gallery+live' ?
+      (cardIndex >= 0 ? (this.galleryPicks[cardIndex] ?? '') : '') : '';
+    const id = this.service.enqueue(info, optIndex, this.url, pick);
     if (id.length === 0) {
       this.status = '加入下载队列失败';
     }
+  }
+
+  private openGallery(cardIndex: number): void {
+    const info = this.cards[cardIndex];
+    const count = info?.vd_gallery?.length ?? 0;
+    if (count === 0) {
+      return;
+    }
+    this.galleryCard = cardIndex;
+    const saved = this.galleryPicks[cardIndex] ?? '';
+    const picked: number[] = [];
+    if (saved.length === 0) {
+      for (let i = 0; i < count; i++) {
+        picked.push(i);
+      }
+    } else {
+      const parts = saved.split(',');
+      for (let i = 0; i < parts.length; i++) {
+        const n = parseInt(parts[i], 10);
+        if (n >= 1 && n <= count) {
+          picked.push(n - 1);
+        }
+      }
+    }
+    this.galleryPicked = picked;
+    this.galleryOpen = true;
+  }
+
+  private toggleGalleryImage(index: number): void {
+    const next: number[] = [];
+    let found = false;
+    for (let i = 0; i < this.galleryPicked.length; i++) {
+      if (this.galleryPicked[i] === index) {
+        found = true;
+      } else {
+        next.push(this.galleryPicked[i]);
+      }
+    }
+    if (!found) {
+      next.push(index);
+    }
+    next.sort((a: number, b: number) => a - b);
+    this.galleryPicked = next;
+  }
+
+  private setGalleryAll(all: boolean): void {
+    const count = this.cards[this.galleryCard]?.vd_gallery?.length ?? 0;
+    const next: number[] = [];
+    if (all) {
+      for (let i = 0; i < count; i++) {
+        next.push(i);
+      }
+    }
+    this.galleryPicked = next;
+  }
+
+  private confirmGallery(): void {
+    const count = this.cards[this.galleryCard]?.vd_gallery?.length ?? 0;
+    if (this.galleryPicked.length === 0) {
+      this.status = '请至少选择一张图片，或点击“全选”';
+      return;
+    }
+    const picks = this.galleryPicks.slice();
+    while (picks.length <= this.galleryCard) {
+      picks.push('');
+    }
+    if (this.galleryPicked.length === count) {
+      picks[this.galleryCard] = '';
+    } else {
+      const parts: string[] = [];
+      for (let i = 0; i < this.galleryPicked.length; i++) {
+        parts.push((this.galleryPicked[i] + 1).toString());
+      }
+      picks[this.galleryCard] = parts.join(',');
+    }
+    this.galleryPicks = picks;
+    this.galleryOpen = false;
+    this.status = this.galleryPicked.length === count ? '已选择全部图片' :
+      ('已选择 ' + this.galleryPicked.length.toString() + ' 张图片；选择图文档位后点下载');
+  }
+
+  private closeGallery(): void {
+    this.galleryOpen = false;
+    this.galleryCard = -1;
+  }
+
+  private galleryPickLabel(cardIndex: number): string {
+    const total = this.cards[cardIndex]?.vd_gallery?.length ?? 0;
+    const pick = cardIndex < this.galleryPicks.length ? this.galleryPicks[cardIndex] : '';
+    if (pick.length === 0) {
+      return '图集：全部 ' + total.toString() + ' 张';
+    }
+    let n = 0;
+    const parts = pick.split(',');
+    for (let i = 0; i < parts.length; i++) {
+      if (parts[i].length > 0) {
+        n++;
+      }
+    }
+    return '图集：已选 ' + n.toString() + '/' + total.toString() + ' 张';
   }
 
   private pauseTask(): void {
@@ -2676,6 +2827,7 @@ struct Index {
     this.url = '';
     this.cards = [];
     this.selIndices = [];
+    this.galleryPicks = [];
     this.files = [];
     this.subtitleFiles = [];
     this.note = '';
@@ -3596,6 +3748,15 @@ struct Index {
       if (s.themeMode !== undefined) {
         this.themeMode = normalizeThemeMode(s.themeMode);
       }
+      if (s.fontScale !== undefined) {
+        this.fontScale = normalizeFontScale(s.fontScale);
+      }
+      if (s.wifiOnly !== undefined) {
+        this.wifiOnly = s.wifiOnly;
+      }
+      if (s.dataSaver !== undefined) {
+        this.dataSaver = s.dataSaver;
+      }
       if (s.saveDir !== undefined) {
         this.saveDir = s.saveDir;
       }
@@ -3632,7 +3793,10 @@ struct Index {
       audioOnly: this.audioOnly,
       audioQuality: this.audioQuality,
       speedLimitKB: this.speedLimitKB,
-      proxy: this.proxyUrl
+      proxy: this.proxyUrl,
+      wifiOnly: this.wifiOnly,
+      dataSaver: this.dataSaver,
+      fontScale: this.fontScale
     };
     this.writeText('settings.json', JSON.stringify(s));
   }
@@ -3644,6 +3808,24 @@ struct Index {
     } catch (e) {
     }
     this.persistSettings();
+  }
+
+  private changeFontScale(scale: number): void {
+    this.fontScale = normalizeFontScale(scale);
+    applyFontScale(getContext(this), this.fontScale);
+    this.persistSettings();
+  }
+
+  private changeWifiOnly(on: boolean): void {
+    this.wifiOnly = on;
+    this.persistSettings();
+    this.refreshNetworkPolicy(true);
+  }
+
+  private changeDataSaver(on: boolean): void {
+    this.dataSaver = on;
+    this.persistSettings();
+    this.refreshNetworkPolicy(true);
   }
 
   private loadTasks(): void {
@@ -4299,7 +4481,7 @@ struct Index {
         }
       }
       .width('100%')
-      if (info.collection || (info.thumbnail ?? '').length > 0) {
+      if (info.collection || (info.thumbnail ?? '').length > 0 || (info.vd_gallery?.length ?? 0) > 0) {
         Row({ space: 8 }) {
           if ((info.thumbnail ?? '').length > 0) {
             Button('保存封面')
@@ -4321,6 +4503,16 @@ struct Index {
                 this.openCollection(info);
               })
           }
+          if ((info.vd_gallery?.length ?? 0) > 0) {
+            Button(this.galleryPickLabel(cardIndex))
+              .height(32)
+              .fontSize(12)
+              .backgroundColor($r('app.color.ds_selected_bg'))
+              .fontColor($r('app.color.ds_primary_text'))
+              .onClick(() => {
+                this.openGallery(cardIndex);
+              })
+          }
         }
         .width('100%')
       }
@@ -4339,7 +4531,7 @@ struct Index {
           .backgroundColor($r('app.color.ds_button'))
           .enabled(!this.parsing)
           .onClick(() => {
-            this.startDownload(info, this.selIndices[cardIndex] ?? 0);
+            this.startDownload(info, this.selIndices[cardIndex] ?? 0, cardIndex);
           })
       }
       .width('100%')
@@ -6366,7 +6558,7 @@ struct Index {
           .fontSize(14)
           .fontColor($r('app.color.ds_text_primary'))
           .width('100%')
-        Text('选择浅色、深色，或跟随系统外观自动切换。')
+        Text('选择浅色、深色、纯黑 OLED，或跟随系统外观自动切换。')
           .fontSize(11)
           .fontColor($r('app.color.ds_text_muted'))
           .width('100%')
@@ -6383,6 +6575,77 @@ struct Index {
                 this.changeTheme(item.value);
               })
           }, (item: ThemeChoice) => 'theme-' + item.value)
+        }
+        Text('字号')
+          .fontSize(12)
+          .fontColor($r('app.color.ds_text_secondary'))
+          .width('100%')
+        Flex({ wrap: FlexWrap.Wrap }) {
+          ForEach(FONT_SCALE_CHOICES, (item: FontScaleChoice) => {
+            Text(item.label)
+              .fontSize(12)
+              .fontColor(this.fontScale === item.value ? $r('app.color.ds_primary_text') : $r('app.color.ds_text_secondary'))
+              .backgroundColor(this.fontScale === item.value ? $r('app.color.ds_selected_bg') : $r('app.color.ds_chip_bg'))
+              .borderRadius(8)
+              .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+              .margin({ right: 6, bottom: 4 })
+              .onClick(() => {
+                this.changeFontScale(item.value);
+              })
+          }, (item: FontScaleChoice) => 'font-' + item.value)
+        }
+      }
+      .width('100%')
+      .padding(12)
+      .borderRadius(12)
+      .backgroundColor($r('app.color.ds_card_bg'))
+
+      Column({ space: 10 }) {
+        Text('网络与流量')
+          .fontSize(14)
+          .fontColor($r('app.color.ds_text_primary'))
+          .width('100%')
+        Row({ space: 10 }) {
+          Column({ space: 4 }) {
+            Text('仅 Wi-Fi 下载')
+              .fontSize(13)
+              .fontColor($r('app.color.ds_text_primary'))
+            Text('移动网络或无法确认网络时暂停当前下载与队列，连接 Wi-Fi 后自动继续。')
+              .fontSize(11)
+              .fontColor($r('app.color.ds_text_muted'))
+          }
+          .layoutWeight(1)
+          Toggle({ type: ToggleType.Switch, isOn: this.wifiOnly })
+            .selectedColor($r('app.color.ds_primary'))
+            .switchPointColor($r('app.color.ds_on_primary'))
+            .onChange((isOn: boolean) => {
+              this.changeWifiOnly(isOn);
+            })
+        }
+        .width('100%')
+        Row({ space: 10 }) {
+          Column({ space: 4 }) {
+            Text('省流量模式')
+              .fontSize(13)
+              .fontColor($r('app.color.ds_text_primary'))
+            Text('移动网络下仅开始音频/图文下载，视频任务等待 Wi-Fi；同时遵守仅 Wi-Fi 暂停策略。')
+              .fontSize(11)
+              .fontColor($r('app.color.ds_text_muted'))
+          }
+          .layoutWeight(1)
+          Toggle({ type: ToggleType.Switch, isOn: this.dataSaver })
+            .selectedColor($r('app.color.ds_primary'))
+            .switchPointColor($r('app.color.ds_on_primary'))
+            .onChange((isOn: boolean) => {
+              this.changeDataSaver(isOn);
+            })
+        }
+        .width('100%')
+        if (this.networkBlockedNotice.length > 0) {
+          Text(this.networkBlockedNotice)
+            .fontSize(11)
+            .fontColor($r('app.color.ds_warning_text'))
+            .width('100%')
         }
       }
       .width('100%')
@@ -6838,6 +7101,108 @@ struct Index {
         .height('100%')
         .padding({ left: 16, right: 16, top: 64, bottom: 16 })
         .backgroundColor($r('app.color.ds_scrim'))
+      }
+
+      if (this.galleryOpen) {
+        Column({ space: 10 }) {
+          Row({ space: 8 }) {
+            Column({ space: 2 }) {
+              Text('选择图片（' + this.galleryPicked.length.toString() + '/' +
+                (this.cards[this.galleryCard]?.vd_gallery?.length ?? 0).toString() + '）')
+                .fontSize(16)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.ds_text_primary'))
+                .width('100%')
+              Text('点缩略图切换选择；序号从 1 开始传给下载引擎，实况图会按原版规则一并处理。')
+                .fontSize(11)
+                .fontColor($r('app.color.ds_text_body'))
+                .width('100%')
+            }
+            .layoutWeight(1)
+            Button('关闭')
+              .height(34)
+              .fontSize(12)
+              .backgroundColor($r('app.color.ds_chip_bg'))
+              .fontColor($r('app.color.ds_text_secondary'))
+              .onClick(() => {
+                this.closeGallery();
+              })
+          }
+          .width('100%')
+          List({ space: 8 }) {
+            ForEach(this.cards[this.galleryCard]?.vd_gallery ?? [], (item: GalleryImage, index: number) => {
+              ListItem() {
+                Row({ space: 8 }) {
+                  Text(this.galleryPicked.indexOf(index) >= 0 ? '☑' : '☐')
+                    .fontSize(20)
+                    .fontColor(this.galleryPicked.indexOf(index) >= 0 ?
+                      $r('app.color.ds_primary') : $r('app.color.ds_text_muted'))
+                    .padding(4)
+                  Image(item.thumb)
+                    .width(64)
+                    .height(64)
+                    .objectFit(ImageFit.Cover)
+                    .borderRadius(8)
+                    .backgroundColor($r('app.color.ds_chip_bg'))
+                  Column({ space: 3 }) {
+                    Text('第 ' + (index + 1).toString() + ' 张' + (item.live ? ' · 实况' : ''))
+                      .fontSize(13)
+                      .fontColor($r('app.color.ds_text_primary'))
+                      .width('100%')
+                    Text((item.width > 0 && item.height > 0 ? (item.width.toString() + '×' + item.height.toString() + ' · ') : '') +
+                      item.ext.toUpperCase())
+                      .fontSize(11)
+                      .fontColor($r('app.color.ds_text_muted'))
+                      .width('100%')
+                  }
+                  .layoutWeight(1)
+                }
+                .width('100%')
+                .padding(8)
+                .borderRadius(12)
+                .backgroundColor(this.galleryPicked.indexOf(index) >= 0 ?
+                  $r('app.color.ds_selected_bg') : $r('app.color.ds_card_bg'))
+                .onClick(() => {
+                  this.toggleGalleryImage(index);
+                })
+              }
+            }, (item: GalleryImage, index: number) => index.toString() + '|' + item.url)
+          }
+          .width('100%')
+          .layoutWeight(1)
+          Row({ space: 8 }) {
+            Button('全选')
+              .height(36)
+              .fontSize(12)
+              .backgroundColor($r('app.color.ds_chip_bg'))
+              .fontColor($r('app.color.ds_text_secondary'))
+              .onClick(() => {
+                this.setGalleryAll(true);
+              })
+            Button('全不选')
+              .height(36)
+              .fontSize(12)
+              .backgroundColor($r('app.color.ds_chip_bg'))
+              .fontColor($r('app.color.ds_text_secondary'))
+              .onClick(() => {
+                this.setGalleryAll(false);
+              })
+            Button('确定选择')
+              .height(36)
+              .fontSize(13)
+              .layoutWeight(1)
+              .backgroundColor($r('app.color.ds_button'))
+              .fontColor($r('app.color.ds_on_primary'))
+              .onClick(() => {
+                this.confirmGallery();
+              })
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .height('100%')
+        .padding({ left: 16, right: 16, top: 64, bottom: 16 })
+        .backgroundColor($r('app.color.ds_page_bg'))
       }
 
       if (this.collectionOpen) {

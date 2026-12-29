@@ -80,9 +80,9 @@
 <text x="52" y="657" font-size="18" fill="#0F172A" font-weight="600" text-anchor="start">文件管理与导出</text>
 <text x="52" y="676" font-size="11" fill="#94A3B8" font-weight="400" text-anchor="start">Files &amp; export</text>
 <rect x="300" y="639" width="540" height="18" rx="9" fill="#E3EAFF"/>
-<rect x="300" y="639" width="351.0" height="18" rx="9" fill="url(#modbar)"/>
-<text x="850" y="658" font-size="20" fill="#4D6BFE" font-weight="700" text-anchor="start">65.0%</text>
-<text x="942" y="653" font-size="13" fill="#334155" font-weight="500" text-anchor="start">实现 5 · 部分 3 · 未实现 2</text>
+<rect x="300" y="639" width="378.0" height="18" rx="9" fill="url(#modbar)"/>
+<text x="850" y="658" font-size="20" fill="#4D6BFE" font-weight="700" text-anchor="start">70.0%</text>
+<text x="942" y="653" font-size="13" fill="#334155" font-weight="500" text-anchor="start">实现 5 · 部分 4 · 未实现 1</text>
 <text x="942" y="672" font-size="12" fill="#64748B" font-weight="400" text-anchor="start">模拟器 完整5 · 部分1 · 未验4</text>
 <line x1="52" y1="690" x2="1228" y2="690" stroke="#E6ECFF"/>
 <text x="52" y="721" font-size="18" fill="#0F172A" font-weight="600" text-anchor="start">FFmpeg 与媒体处理</text>
@@ -96,9 +96,9 @@
 <text x="52" y="785" font-size="18" fill="#0F172A" font-weight="600" text-anchor="start">设置与个性化</text>
 <text x="52" y="804" font-size="11" fill="#94A3B8" font-weight="400" text-anchor="start">Settings</text>
 <rect x="300" y="767" width="540" height="18" rx="9" fill="#E3EAFF"/>
-<rect x="300" y="767" width="270.0" height="18" rx="9" fill="url(#modbar)"/>
-<text x="850" y="786" font-size="20" fill="#4D6BFE" font-weight="700" text-anchor="start">50.0%</text>
-<text x="942" y="781" font-size="13" fill="#334155" font-weight="500" text-anchor="start">实现 3 · 部分 3 · 未实现 3</text>
+<rect x="300" y="767" width="329.9" height="18" rx="9" fill="url(#modbar)"/>
+<text x="850" y="786" font-size="20" fill="#4D6BFE" font-weight="700" text-anchor="start">61.1%</text>
+<text x="942" y="781" font-size="13" fill="#334155" font-weight="500" text-anchor="start">实现 3 · 部分 5 · 未实现 1</text>
 <text x="942" y="800" font-size="12" fill="#64748B" font-weight="400" text-anchor="start">模拟器 完整3 · 部分0 · 未验6</text>
 <line x1="52" y1="818" x2="1228" y2="818" stroke="#E6ECFF"/>
 <text x="52" y="849" font-size="18" fill="#0F172A" font-weight="600" text-anchor="start">UI 与交互动效</text>

@@ -1,6 +1,6 @@
 import {
   OptionItem, VideoInfo, PortData, PortEvent, PollReply, CollectionInfo, PlaylistInfo, PostsState,
-  CollectionEntry, SubFile
+  CollectionEntry, SubFile, GalleryImage
 } from '../models/AppModels';
 import {
   PanAccount, PanTaskView, PanSettings, PanEntry, PanOpenResult, PanDetectResult, PanShareLink,
@@ -69,7 +69,7 @@ interface RawVideo {
   key?: Object; video_key?: Object; title?: Object; platform?: Object; extractor?: Object; uploader?: Object;
   duration?: Object; url?: Object; thumbnail?: Object; notice?: Object; gallery?: Object;
   novel?: Object; subs?: Object; options?: Object; collection?: Object;
-  comment_count?: Object; danmaku?: Object; images?: Object; series_url?: Object;
+  comment_count?: Object; danmaku?: Object; images?: Object; vd_gallery?: Object; series_url?: Object;
 }
 
 interface RawParse extends RawVideo {
@@ -175,7 +175,7 @@ const OPTION_KNOWN_KEYS: string[] = [
 ];
 const VIDEO_KNOWN_KEYS: string[] = [
   'key', 'video_key', 'title', 'platform', 'extractor', 'uploader', 'duration', 'url', 'thumbnail', 'notice',
-  'gallery', 'novel', 'subs', 'options', 'collection', 'comment_count', 'danmaku', 'images',
+  'gallery', 'novel', 'subs', 'options', 'collection', 'comment_count', 'danmaku', 'images', 'vd_gallery',
   'series_url', 'extra'
 ];
 const PARSE_KNOWN_KEYS: string[] = VIDEO_KNOWN_KEYS.concat([
@@ -210,6 +210,33 @@ function copyObjectArray(v: Object | null | undefined): Object[] | undefined {
     if (item !== null && item !== undefined && typeof item === 'object') {
       out.push(item);
     }
+  }
+  return out;
+}
+
+export function normalizeGallery(raw: Object | null | undefined): GalleryImage[] {
+  const arr = copyObjectArray(raw);
+  const out: GalleryImage[] = [];
+  if (arr === undefined) {
+    return out;
+  }
+  for (let i = 0; i < arr.length; i++) {
+    const o = arr[i] as Record<string, Object>;
+    const url = asString(o.url, '');
+    if (url.length === 0) {
+      continue;
+    }
+    const thumb = asString(o.thumb, '');
+    const ext = asString(o.ext, '');
+    const live = o.live === true;
+    out.push({
+      url: url,
+      thumb: thumb.length > 0 ? thumb : url,
+      ext: ext.length > 0 ? ext : (live ? 'mp4' : 'jpg'),
+      live: live,
+      width: asNumber(o.width, 0),
+      height: asNumber(o.height, 0)
+    });
   }
   return out;
 }
@@ -392,6 +419,10 @@ function normalizeVideo(raw: Object | null | undefined, warnings: string[]): Vid
   if (images !== undefined) {
     out.images = images;
   }
+  const galleryItems = normalizeGallery(r.vd_gallery);
+  if (galleryItems.length > 0) {
+    out.vd_gallery = galleryItems;
+  }
   if (typeof r.series_url === 'string') {
     out.series_url = r.series_url as string;
   }
@@ -451,6 +482,21 @@ export function normalizePythonParse(raw: Object | null | undefined): PythonPars
     out.subs = one.subs;
     out.collection = one.collection;
     out.options = one.options;
+    if (one.vd_gallery !== undefined) {
+      out.vd_gallery = one.vd_gallery;
+    }
+    if (one.images !== undefined) {
+      out.images = one.images;
+    }
+    if (one.comment_count !== undefined) {
+      out.comment_count = one.comment_count;
+    }
+    if (one.danmaku !== undefined) {
+      out.danmaku = one.danmaku;
+    }
+    if (one.series_url !== undefined) {
+      out.series_url = one.series_url;
+    }
     out.body = asString(r.body, '');
     out.act = asString(r.act, '');
     if (r.videos !== undefined && r.videos !== null) {

@@ -47,6 +47,8 @@ export interface DownloadTask extends TaskRec {
   optionIndex: number;
   optionTag: string;
   choice: string;
+  /** 图文帖选图（逗号分隔的 1 基序号；空 = 全部）。 */
+  pick?: string;
   /** 入队时记录的下载偏好：恢复/重新解析时沿用，不因之后修改全局开关而漂移。 */
   wantSubs?: boolean;
   /** 稳定作品标识与元数据：重新解析后核对仍是原视频，禁止静默换成其它视频。 */
@@ -88,6 +90,7 @@ export interface DownloadTaskPatch {
   optionIndex?: number;
   optionTag?: string;
   choice?: string;
+  pick?: string;
   wantSubs?: boolean;
   videoKey?: string;
   platform?: string;

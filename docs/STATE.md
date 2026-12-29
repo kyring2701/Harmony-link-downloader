@@ -2,6 +2,8 @@
 
 > 2026-12-29，项目维护者反馈已完成真机测试，本次测试范围内结果与模拟器一致。尚未提供逐项用例、机型及日志，因此逐项真机验证数量仍按已有证据统计。
 
+> **2026-12-30 凌晨 R5.1 恢复闭环（夜间连续开发）**：新增纯策略 `entry/src/main/ets/services/ResumePolicy.ets` 与服务层单点调度：恢复启动仅一处决策，每次尝试最多启动一次（busy 重排队、rejected 按 token→重新解析→失败单步推进），任务入队持久化 `videoKey/title/platform/uploader/duration/wantSubs` 并在重启后沿用原偏好。`python/bridge.py` 重新解析按稳定 `video_key` 与原版选项签名精确匹配，无法唯一确认时保留进度并回报 `reselect` 要求重选；续传结果仅在真实证据下标记 `resumed_bytes/new_directory/resumed_existing/redownloaded/unknown`。测试：`test_bridge.py` 43 checks、`test_resume_policy.mjs` 37、`test_resume_service.mjs` 37、`test_compat.mjs` 215、`test_store.mjs` 54 assertions 全通过；`update_progress.py --check`、`check_parity.py` 通过。本轮无在线 hdc 设备，R5.1 以主机契约/服务层测试为证据，未重跑模拟器真实中断续传；真机/真实站点仍待补证。详见 `docs/CHANGELOG.md`。
+
 
 > **2026-12-29 发布整理轮（仅文档、工具与 README；业务源码修改 0 行）**：当前业务基线为 `91617b0`。新增权威进度数据 `docs/porting_status.json`（93 条：原 91 条 + 上游已有但旧表遗漏的抖音 `VID-026`、微信视频号 `VID-027`）与生成脚本 `tools/update_progress.py`，统一生成 `docs/PARITY.md`、`docs/assets/porting-progress.svg`、`docs/assets/module-progress.svg` 以及 README 的看板/完整功能表；`--check` 校验生成物一致性，`tools/check_parity.py` 通过 93 行。当前功能数口径：完整实现 31 / 部分实现 27 / 未实现 35（含主动暂缓 4 项），计划实现进度 48.9%（43.5/89），原版全功能覆盖率 47.8%（44.5/93），实际验证通过率 32.3%（30/93，仅模拟器完整端到端验证计入，真机完整验证 0 项）。HAP 沿用 `91617b0` 构建产物 `entry/build/default/outputs/default/entry-default-unsigned.hap`：67,051,183 bytes，SHA-256 `517439464c10f748d22d35f4fd934204860718c58154009895f53417ab80b662`；已覆盖安装 `127.0.0.1:5555`，进程启动成功，沙箱设置/历史/任务/账号数据目录保留。发布说明与下载见 README 的安装与使用；未新增设备功能验证，不改变本文下方既有证据结论。
 

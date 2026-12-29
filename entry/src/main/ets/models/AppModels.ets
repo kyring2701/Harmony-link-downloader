@@ -27,6 +27,8 @@ export interface ExtractResult {
 
 export interface VideoInfo {
   key?: string;
+  /** 稳定作品标识（同平台同作品一致，用于重启后重新解析时确认仍是原视频）。 */
+  video_key?: string;
   title?: string;
   platform?: string;
   extractor?: string;
@@ -141,6 +143,10 @@ export interface PortData extends VideoInfo {
   tag?: string;
   index?: number;
   choice?: string;
+  /** 恢复证据：resumed_bytes / resumed_existing / redownloaded / reparse / reparse_reused /
+   * new_directory / unknown / cancelled / failed；只有前两个表示确实复用了已有字节。 */
+  resumeMode?: string;
+  resumed?: boolean;
 }
 
 export interface PortEvent {
@@ -149,6 +155,9 @@ export interface PortEvent {
   message?: string;
   code?: string;
   restart?: boolean;
+  /** 重新解析无法唯一确认原视频/原档位：保留进度并要求用户重新选择。 */
+  reselect?: boolean;
+  reason?: string;
   done?: number;
   total?: number;
   speed?: number;

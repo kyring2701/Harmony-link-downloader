@@ -18,6 +18,9 @@ import { Capabilities } from './Capabilities';
 import { normalizePythonPollReply, normalizePythonEvent, normalizePythonDownload } from './RuntimeCompat';
 import { TaskBoundary, normalizePythonTaskView } from './TaskCompat';
 import { ClipService } from './ClipService';
+import {
+  RecoveryAction, RecoveryTaskLike, StartOutcome, recoveryPlan, classifyStartAck, planResumeFailure, resolveResumeMode
+} from './ResumePolicy';
 
 export interface DownloadResult {
   taskId: string;
@@ -337,6 +340,9 @@ export class DownloadService {
   private handlePaused(data: PortData, taskId: string): void {
     const id = taskId.length > 0 ? taskId : this.activeTaskId;
     const task = id.length > 0 ? this.store.get(id) : null;
+    if (taskId.length > 0 && task === null) {
+      return;
+    }
     if (task && isTerminalState(task.state)) {
       return;
     }
@@ -352,7 +358,9 @@ export class DownloadService {
         parseKey: data.key ?? (task ? task.parseKey : ''),
         optionIndex: typeof data.index === 'number' ? data.index : (task ? task.optionIndex : 0),
         choice: (typeof data.choice === 'string' && data.choice.length > 0) ? data.choice : (task ? task.choice : ''),
-        tempFiles: dir.length > 0 ? [dir] : (task ? task.tempFiles : [])
+        tempFiles: dir.length > 0 ? [dir] : (task ? task.tempFiles : []),
+        resumeMode: (data.resumeMode === 'cancelled') ? 'cancelled' :
+          (task && task.resumeMode !== undefined ? task.resumeMode : 'unknown')
       });
       if (task) {
         this.notifyTask(task, '已暂停：' + task.title, '点击应用继续下载');
@@ -386,6 +394,9 @@ export class DownloadService {
   private async handleDownload(raw: PortData, taskId: string): Promise<void> {
     const id = taskId.length > 0 ? taskId : this.activeTaskId;
     const task = id.length > 0 ? this.store.get(id) : null;
+    if (taskId.length > 0 && task === null) {
+      return;
+    }
     if (task && isTerminalState(task.state)) {
       return;
     }
@@ -404,6 +415,7 @@ export class DownloadService {
           speedBps: 0,
           paused: false,
           resumable: resumable,
+          resumeMode: cancelled ? 'cancelled' : 'failed',
           completedAt: Date.now()
         });
         try {
@@ -590,8 +602,11 @@ export class DownloadService {
         choice: choice,
         outDir: data.task_dir ?? (task ? task.outDir : ''),
         tempFiles: [],
-        resumeMode: (data.extra !== undefined && data.extra['resumed'] === true) ? 'resumed' :
-          (task !== null && task.resumeMode !== undefined ? task.resumeMode : 'fresh')
+        resumeMode: resolveResumeMode(
+          taskState === DownloadTaskState.Cancelled ? 'cancelled' :
+            (taskState === DownloadTaskState.Failed && (data.resumeMode ?? '').length === 0 ? 'failed' :
+              (data.resumeMode ?? '')),
+          task !== null && task.resumeMode !== undefined ? task.resumeMode : '')
       });
       try {
         this.bridge.unpinKey(id);
@@ -653,30 +668,54 @@ export class DownloadService {
     const id = (ev.task_id && ev.task_id.length > 0) ? ev.task_id : this.activeTaskId;
     const message = ev.message ?? '未知错误';
     const task = id.length > 0 ? this.store.get(id) : null;
+    if (ev.task_id !== undefined && ev.task_id.length > 0 && task === null) {
+      return;
+    }
+    if (task !== null && isTerminalState(task.state)) {
+      return;
+    }
+    if (ev.reselect === true) {
+      if (id.length > 0 && task !== null) {
+        this.failTask(id, '需要重新选择：' + message, message, false);
+        this.notifyTask(task, '需要重新选择：' + task.title, message);
+      }
+      if (id === this.activeTaskId) {
+        this.clearActive();
+        this.onStatus('需要重新选择：' + message);
+      }
+      this.persistTasks();
+      this.onTasksChanged();
+      this.pump();
+      this.syncContinuous();
+      return;
+    }
     // 原版恢复凭据/缓存不可安全续用时的明确降级：保留旧临时文件，改用原链接重新解析。
     // 缓存冲突（restart=true）必须换新目录，防止重复写入或覆盖已有成品。
     if (ev.phase === 'resume' && id.length > 0 && task !== null && task.sourceUrl.length > 0) {
-      const newOut = ev.restart === true ? task.outDir + '-r' + Date.now().toString() : task.outDir;
+      if (task.resumeToken.length === 0 && task.resumeMode === 'reparse') {
+        return;
+      }
+      const plan = planResumeFailure(task.outDir, ev.restart === true, Date.now());
       if (this.restartedTaskIds.indexOf(id) < 0) {
         this.restartedTaskIds.push(id);
       }
       this.store.update(id, {
         state: DownloadTaskState.Queued,
-        status: ev.restart === true ? '恢复缓存无法安全续用，等待重新解析到新目录…' : '恢复凭据不可用，等待重新解析…',
+        status: plan.status,
         error: message,
         speedBps: 0,
         paused: false,
         resumable: true,
         resumeToken: '',
         resumeMode: 'reparse',
-        outDir: newOut
+        outDir: plan.outDir
       });
       if (this.queue.indexOf(id) < 0) {
         this.queue.unshift(id);
       }
       if (id === this.activeTaskId) {
         this.clearActive();
-        this.onStatus('恢复凭据不可用，将重新解析原链接…');
+        this.onStatus(plan.toStatus);
       }
       this.persistTasks();
       this.onTasksChanged();
@@ -685,6 +724,9 @@ export class DownloadService {
       return;
     }
     if (id.length > 0) {
+      if (task !== null) {
+        this.store.update(id, { resumeMode: 'failed' });
+      }
       this.failTask(id, '下载失败: ' + message, message,
         task !== null && (task.sourceUrl.length > 0 || task.resumeToken.length > 0));
       if (task) {
@@ -760,6 +802,11 @@ export class DownloadService {
       optionIndex: optIndex,
       optionTag: optionTag,
       choice: choice,
+      wantSubs: this.wantSubs,
+      videoKey: info.video_key ?? '',
+      platform: info.platform ?? '',
+      uploader: info.uploader ?? '',
+      duration: info.duration ?? 0,
       outDir: this.filesDir + '/downloads/task-' + id,
       resumeMode: 'fresh',
       resumeToken: resumeToken
@@ -784,12 +831,12 @@ export class DownloadService {
     return id;
   }
 
-  private startTask(task: DownloadTask): boolean {
+  private startTask(task: DownloadTask): StartOutcome {
     if (task.parseKey.length === 0) {
       this.failTask(task.id, '解析结果已失效，请重新解析', '缺少解析结果',
         task.sourceUrl.length > 0 || task.resumeToken.length > 0);
       this.onStatus('下载启动失败: 缺少解析结果');
-      return false;
+      return 'rejected';
     }
     if (task.resumeToken.length === 0 && task.choice.length > 0) {
       const tokenReply = this.bridge.resumeToken(task.parseKey, task.choice);
@@ -798,13 +845,17 @@ export class DownloadService {
         this.store.update(task.id, { resumeToken: tokenReply.token });
       }
     }
-    const ack = this.bridge.download(task.parseKey, task.optionIndex, this.wantSubs, task.outDir, task.id,
+    const wantSubs = task.wantSubs !== undefined ? task.wantSubs : this.wantSubs;
+    const ack = this.bridge.download(task.parseKey, task.optionIndex, wantSubs, task.outDir, task.id,
       task.optionTag, task.choice);
-    if (!ack.ok) {
-      this.failTask(task.id, '启动失败: ' + (ack.error ?? '未知错误'), ack.error ?? '未知错误',
-        task.sourceUrl.length > 0 || task.resumeToken.length > 0);
-      this.onStatus('下载启动失败: ' + (ack.error ?? '未知错误'));
-      return false;
+    const outcome = classifyStartAck(ack.ok, ack.error ?? '');
+    if (outcome !== 'started') {
+      if (outcome === 'rejected') {
+        this.failTask(task.id, '启动失败: ' + (ack.error ?? '未知错误'), ack.error ?? '未知错误',
+          task.sourceUrl.length > 0 || task.resumeToken.length > 0);
+        this.onStatus('下载启动失败: ' + (ack.error ?? '未知错误'));
+      }
+      return outcome;
     }
     this.setActive(task, DownloadTaskState.Queued, '准备下载…');
     this.onStatus('准备下载…');
@@ -812,23 +863,24 @@ export class DownloadService {
     this.notifyTask(task, '开始下载：' + task.title, '正在准备下载任务');
     this.persistTasks();
     this.syncContinuous();
-    return true;
+    return 'started';
   }
 
-  /** 优先使用原版 video_resume 真实续传；凭据失效由 handleError 转入明确重新解析降级。 */
-  private startResumeTask(task: DownloadTask): boolean {
+  /** 优先使用原版 video_resume 真实续传；失败只报告结果，由 pump 的唯一计划决定下一步。 */
+  private startResumeTask(task: DownloadTask): StartOutcome {
     if (task.resumeToken.length === 0) {
-      return false;
+      return 'rejected';
     }
-    const ack = this.bridge.resumeDownload(task.resumeToken, task.outDir, task.id, this.wantSubs,
+    const wantSubs = task.wantSubs !== undefined ? task.wantSubs : this.wantSubs;
+    const ack = this.bridge.resumeDownload(task.resumeToken, task.outDir, task.id, wantSubs,
       task.choice, task.optionIndex, '');
-    if (!ack.ok) {
-      if (task.sourceUrl.length > 0) {
-        return this.startRestartTask(task);
+    const outcome = classifyStartAck(ack.ok, ack.error ?? '');
+    if (outcome !== 'started') {
+      if (outcome === 'rejected' && task.sourceUrl.length === 0) {
+        this.failTask(task.id, '恢复启动失败: ' + (ack.error ?? '未知错误'), ack.error ?? '未知错误',
+          task.resumeToken.length > 0);
       }
-      this.failTask(task.id, '恢复启动失败: ' + (ack.error ?? '未知错误'), ack.error ?? '未知错误',
-        task.resumeToken.length > 0);
-      return false;
+      return outcome;
     }
     this.store.update(task.id, { resumeMode: 'resuming' });
     this.setActive(task, DownloadTaskState.Resolving, '正在核对原版恢复凭据…');
@@ -837,32 +889,48 @@ export class DownloadService {
     this.notifyTask(task, '正在恢复：' + task.title, '正在校验原版恢复凭据与已下载片段');
     this.persistTasks();
     this.syncContinuous();
-    return true;
+    return 'started';
   }
 
-  private startRestartTask(task: DownloadTask): boolean {
+  private startRestartTask(task: DownloadTask): StartOutcome {
     if (task.sourceUrl.length === 0) {
       this.failTask(task.id, '缺少原链接，请重新解析', '缺少原链接', false);
       this.onStatus('无法续传：缺少原链接，请重新解析');
-      return false;
+      return 'rejected';
     }
+    const wantSubs = task.wantSubs !== undefined ? task.wantSubs : this.wantSubs;
     const ack = this.bridge.restartDownload(task.sourceUrl, task.optionIndex, task.optionTag,
-      this.wantSubs, task.outDir, task.id, task.choice);
-    if (!ack.ok) {
-      this.failTask(task.id, '启动失败: ' + (ack.error ?? '未知错误'), ack.error ?? '未知错误', true);
-      this.onStatus('续传启动失败: ' + (ack.error ?? '未知错误'));
-      return false;
+      wantSubs, task.outDir, task.id, task.choice, task.videoKey ?? '', task.title,
+      task.platform ?? '', task.uploader ?? '', task.duration ?? 0);
+    const outcome = classifyStartAck(ack.ok, ack.error ?? '');
+    if (outcome !== 'started') {
+      if (outcome === 'rejected') {
+        this.failTask(task.id, '启动失败: ' + (ack.error ?? '未知错误'), ack.error ?? '未知错误', true);
+        this.onStatus('续传启动失败: ' + (ack.error ?? '未知错误'));
+      }
+      return outcome;
     }
     this.setActive(task, DownloadTaskState.Resolving, '重新解析原链接…');
+    this.store.update(task.id, { resumeMode: 'reparse' });
     this.onStatus('重新解析原链接…');
     this.ensureNotificationPermission();
     this.notifyTask(task, '开始下载：' + task.title, '正在恢复下载任务');
     this.persistTasks();
     this.syncContinuous();
-    return true;
+    return 'started';
   }
 
-  /** 队列调度：一次只运行一个 Python 下载任务。 */
+  private attemptRecovery(task: DownloadTask, action: RecoveryAction): StartOutcome {
+    if (action === 'resume') {
+      return this.startResumeTask(task);
+    }
+    if (action === 'restart') {
+      return this.startRestartTask(task);
+    }
+    return this.startTask(task);
+  }
+
+  /** 队列调度：一次只运行一个 Python 下载任务；回退按唯一计划执行，每个动作最多一次。 */
   pump(): void {
     if (this.busy) {
       return;
@@ -879,14 +947,27 @@ export class DownloadService {
       if (!task || task.state !== DownloadTaskState.Queued) {
         continue;
       }
-      if (this.restartedTaskIds.indexOf(id) >= 0 || task.parseKey.length === 0) {
-        if (this.startResumeTask(task)) {
+      const view: RecoveryTaskLike = {
+        parseKey: task.parseKey,
+        resumeToken: task.resumeToken,
+        sourceUrl: task.sourceUrl
+      };
+      const actions = recoveryPlan(view, this.restartedTaskIds.indexOf(id) >= 0);
+      let wait = false;
+      for (let i = 0; i < actions.length; i++) {
+        const outcome = this.attemptRecovery(task, actions[i]);
+        if (outcome === 'started') {
           return;
         }
-        if (this.startRestartTask(task)) {
-          return;
+        if (outcome === 'busy') {
+          wait = true;
+          break;
         }
-      } else if (this.startTask(task)) {
+      }
+      if (wait) {
+        if (this.queue.indexOf(id) < 0) {
+          this.queue.unshift(id);
+        }
         return;
       }
     }

@@ -6,6 +6,7 @@ embedded CPython runtime, network, or an emulator.
 """
 import importlib.util
 import json
+import os
 import pathlib
 import sys
 import tempfile
@@ -41,6 +42,44 @@ def fake_parse(url, **kw):
             {"tag": "same", "choice": "choice-video", "kind": "video"},
             {"tag": "same", "choice": "choice-audio", "kind": "audio"},
         ]
+    elif url.endswith("/restart"):
+        data["video_key"] = "vk-restart"
+        data["options"] = [{"tag": "restart-tag", "choice": "restart-choice"}]
+    elif url.endswith("/multi"):
+        data = {"videos": [
+            {"key": "parse:wrong", "video_key": "vk-other", "title": "Other", "platform": "Test",
+             "uploader": "u", "duration": 30,
+             "options": [{"tag": "hd", "choice": "c-other"}]},
+            {"key": "parse:target", "video_key": "vk-target", "title": "Target", "platform": "Test",
+             "uploader": "u", "duration": 60,
+             "options": [{"tag": "same", "choice": "c-low"}, {"tag": "same", "choice": "c-high"}]},
+        ]}
+    elif url.endswith("/gone"):
+        data = {"videos": [
+            {"key": "parse:wrong", "video_key": "vk-other", "title": "Other",
+             "options": [{"tag": "hd", "choice": "c-other"}]},
+        ]}
+    elif url.endswith("/reorder"):
+        data = {"key": "parse:reorder", "video_key": "vk-target", "title": "Target",
+                "options": [
+                    {"tag": "hd", "choice": "c-high"},
+                    {"tag": "sd", "choice": "c-low"},
+                ]}
+    elif url.endswith("/changed"):
+        data = {"key": "parse:changed", "video_key": "vk-target", "title": "Target",
+                "options": [
+                    {"tag": "hd", "choice": "c-high-new"},
+                    {"tag": "sd", "choice": "c-low"},
+                ]}
+    elif url.endswith("/tagonly"):
+        data = {"key": "parse:tag", "video_key": "vk-target", "title": "Target",
+                "options": [
+                    {"tag": "same", "choice": "c-video"},
+                    {"tag": "same", "choice": "c-audio"},
+                ]}
+    elif url.endswith("/legacy"):
+        data = {"key": "parse:legacy", "video_key": "vk-legacy", "title": "Legacy",
+                "options": [{"tag": "only", "choice": "legacy-choice", "kind": "video"}]}
     return json.dumps(data)
 
 
@@ -54,7 +93,10 @@ class Callback:
 
 def fake_download(key, index, out_dir, cb, want_subs, pick):
     seen["download"] = (key, index, want_subs, pick)
-    cb.on_progress(5, 10, 1, "demo")
+    seen.setdefault("downloads", []).append((key, index))
+    first_done = seen.get("dl_first_done", 5)
+    if first_done is not None:
+        cb.on_progress(first_done, 10, 1, "demo")
     if seen.get("cancel_on_progress"):
         seen["waiting"].set()
         seen["gate"].wait(2)
@@ -63,7 +105,22 @@ def fake_download(key, index, out_dir, cb, want_subs, pick):
             return json.dumps({"error": "已取消", "cancelled": True})
         return json.dumps({"error": "未被取消"})
     seen["cancelled"] = cb.is_cancelled()
-    return json.dumps({"title": "Demo", "files": ["/tmp/demo.mp4"]})
+    if seen.get("dl_cancelled"):
+        return json.dumps({"error": "已取消", "cancelled": True})
+    files = []
+    for name in seen.get("dl_return_existing", []):
+        files.append(os.path.join(out_dir, name))
+    for name, size in seen.get("dl_create", []):
+        os.makedirs(out_dir, exist_ok=True)
+        target = os.path.join(out_dir, name)
+        with open(target, "wb") as f:
+            f.write(b"x" * size)
+        files.append(target)
+    if not files:
+        files = ["/tmp/demo.mp4"]
+    if seen.get("dl_keep_progress_then_fail"):
+        return json.dumps({"error": "模拟失败"})
+    return json.dumps({"title": "Demo", "files": files})
 
 
 def fake_rpc_echo(value):
@@ -202,6 +259,19 @@ def wait_rpc(bridge, job_id, timeout=3.0):
             return reply
         time.sleep(0.01)
     raise AssertionError("timeout waiting for rpc " + job_id)
+
+
+def wait_task_event(bridge, name, task_id, timeout=3.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        for i, ev in enumerate(pending):
+            if ev.get("event") == name and ev.get("task_id") == task_id:
+                return pending.pop(i)
+        reply = invoke(bridge, "poll")
+        assert reply["ok"]
+        pending.extend(reply["events"])
+        time.sleep(0.02)
+    raise AssertionError("timeout waiting for " + name + " task=" + task_id)
 
 
 def main():
@@ -401,7 +471,8 @@ def main():
             "want_subs": False, "choice": "choice-video", "index": 1,
         })["ok"] is True
         resumed = wait_event(bridge, "download_done")
-        assert resumed["task_id"] == "t-resume" and resumed["data"]["resumed"] is True
+        assert resumed["task_id"] == "t-resume" and resumed["data"]["resumed"] is False, resumed
+        assert resumed["data"]["resumeMode"] == "new_directory", resumed
         assert resumed["data"]["key"] == "parse:resumed" and resumed["data"]["choice"] == "choice-video"
         assert seen["video_resume"] == ("tok", str(resume_ok_dir))
         assert seen["download"][0] == "parse:resumed" and resumed["data"]["task_dir"] == str(resume_ok_dir)
@@ -428,6 +499,166 @@ def main():
         err_reply = invoke(bridge, "clip_error", {"id": 7})
         assert err_reply["ok"] is True and json.loads(err_reply["error"])["whole"] is False
         assert invoke(bridge, "clip_close", {"id": 7}) == {"ok": True} and seen["clip_close"] == [7]
+        checks += 1
+        # R5.1: reparse matches stable work identity + exact original option signature.
+        seen.update({"dl_first_done": 0, "dl_create": [], "dl_cancelled": False})
+        seen.pop("dl_return_existing", None)
+        out_multi = pathlib.Path(tmp) / "r51-multi"
+        out_multi.mkdir(parents=True)
+        keep = out_multi / "keep.part"
+        keep.write_bytes(b"keep")
+        assert invoke(bridge, "download", {
+            "key": "", "index": 0, "out_dir": str(out_multi),
+            "reparse_url": "https://example.test/multi", "choice": "c-high", "tag": "same",
+            "video_key": "vk-target", "title": "Target", "platform": "Test", "uploader": "u",
+            "duration": 60, "want_subs": True, "task_id": "t-r51-multi",
+        }) == {"ok": True}
+        done = wait_task_event(bridge, "download_done", "t-r51-multi")
+        assert seen["download"] == ("parse:target", "c-high", True, ""), seen.get("download")
+        assert done["data"]["choice"] == "c-high" and done["data"]["index"] == 1
+        assert done["data"]["resumeMode"] == "reparse" and done["data"]["resumed"] is False
+        assert keep.read_bytes() == b"keep"
+        assert invoke(bridge, "unpin_task_key", {"task_id": "t-r51-multi"}) == {"ok": True}
+        checks += 1
+        # Option order changes: exact signature wins over old index and duplicate tag.
+        assert invoke(bridge, "download", {
+            "key": "", "index": 0, "out_dir": str(pathlib.Path(tmp) / "r51-reorder"),
+            "reparse_url": "https://example.test/reorder", "choice": "c-low", "tag": "hd",
+            "video_key": "vk-target", "want_subs": False, "task_id": "t-r51-reorder",
+        }) == {"ok": True}
+        done = wait_task_event(bridge, "download_done", "t-r51-reorder")
+        assert seen["download"][0] == "parse:reorder" and seen["download"][1] == "c-low"
+        assert done["data"]["index"] == 1 and done["data"]["choice"] == "c-low"
+        assert invoke(bridge, "unpin_task_key", {"task_id": "t-r51-reorder"}) == {"ok": True}
+        checks += 1
+        # Original tier disappeared: refuse, keep files, never call download.
+        out_changed = pathlib.Path(tmp) / "r51-changed"
+        out_changed.mkdir(parents=True)
+        partial = out_changed / "progress.part"
+        partial.write_bytes(b"partial-data")
+        dl_before = len(seen.get("downloads", []))
+        assert invoke(bridge, "download", {
+            "key": "", "index": 0, "out_dir": str(out_changed),
+            "reparse_url": "https://example.test/changed", "choice": "c-high", "tag": "hd",
+            "video_key": "vk-target", "want_subs": False, "task_id": "t-r51-changed",
+        }) == {"ok": True}
+        err = wait_task_event(bridge, "error", "t-r51-changed")
+        assert err.get("reselect") is True and err.get("reason") == "option_changed", err
+        assert "保留进度" in err["message"] and "重新选择" in err["message"]
+        assert len(seen.get("downloads", [])) == dl_before
+        assert partial.read_bytes() == b"partial-data"
+        checks += 1
+        # Duplicate tag with different signatures and missing saved identity/choice are ambiguous.
+        for task_id, url, extra, reason in [
+            ("t-r51-tag", "/tagonly", {"tag": "same", "choice": ""}, "option_ambiguous"),
+            ("t-r51-old-multi", "/multi", {}, "video_ambiguous"),
+        ]:
+            payload = {"key": "", "index": 0, "out_dir": str(pathlib.Path(tmp) / task_id),
+                       "reparse_url": "https://example.test" + url, "video_key": "vk-target",
+                       "want_subs": False, "task_id": task_id}
+            if task_id == "t-r51-old-multi":
+                payload.pop("video_key")
+            payload.update(extra)
+            assert invoke(bridge, "download", payload) == {"ok": True}
+            err = wait_task_event(bridge, "error", task_id)
+            assert err.get("reselect") is True and err.get("reason") == reason, (task_id, err)
+            assert len(seen.get("downloads", [])) == dl_before
+        checks += 1
+        # Original video gone: refuse and preserve directory.
+        out_gone = pathlib.Path(tmp) / "r51-gone"
+        out_gone.mkdir(parents=True)
+        (out_gone / "old.part").write_bytes(b"old")
+        assert invoke(bridge, "download", {
+            "key": "", "index": 0, "out_dir": str(out_gone),
+            "reparse_url": "https://example.test/gone", "choice": "c-other", "tag": "hd",
+            "video_key": "vk-target", "want_subs": False, "task_id": "t-r51-gone",
+        }) == {"ok": True}
+        err = wait_task_event(bridge, "error", "t-r51-gone")
+        assert err.get("reselect") is True and err.get("reason") == "video_missing", err
+        assert (out_gone / "old.part").read_bytes() == b"old"
+        assert len(seen.get("downloads", [])) == dl_before
+        checks += 1
+        # Legacy task without choice/identity still works when unambiguous (single video+option).
+        assert invoke(bridge, "download", {
+            "key": "", "index": 0, "out_dir": str(pathlib.Path(tmp) / "r51-legacy"),
+            "reparse_url": "https://example.test/legacy", "want_subs": False, "task_id": "t-r51-legacy",
+        }) == {"ok": True}
+        done = wait_task_event(bridge, "download_done", "t-r51-legacy")
+        assert seen["download"][0] == "parse:legacy" and seen["download"][1] == "legacy-choice"
+        assert done["data"]["choice"] == "legacy-choice" and done["data"]["index"] == 0
+        assert invoke(bridge, "unpin_task_key", {"task_id": "t-r51-legacy"}) == {"ok": True}
+        checks += 1
+        # R5.1: resume evidence distinguishes real byte reuse from unproven/redownload/unknown.
+        def run_resume(task_id, out_dir, token="tok"):
+            assert invoke(bridge, "resume_download", {
+                "token": token, "out_dir": str(out_dir), "task_id": task_id,
+                "want_subs": False, "choice": "choice-video", "index": 0,
+            }) == {"ok": True}
+
+        out_empty = pathlib.Path(tmp) / "r51-ev-empty"
+        seen.update({"dl_first_done": 0, "dl_create": [], "dl_cancelled": False})
+        seen.pop("dl_return_existing", None)
+        run_resume("t-r51-ev-empty", out_empty)
+        done = wait_task_event(bridge, "download_done", "t-r51-ev-empty")
+        assert done["data"]["resumed"] is False and done["data"]["resumeMode"] == "new_directory", done
+        invoke(bridge, "unpin_task_key", {"task_id": "t-r51-ev-empty"})
+        checks += 1
+        out_bytes = pathlib.Path(tmp) / "r51-ev-bytes"
+        out_bytes.mkdir(parents=True)
+        (out_bytes / "part.bin").write_bytes(b"abc")
+        seen.update({"dl_first_done": 3, "dl_create": [("part.bin", 6)]})
+        run_resume("t-r51-ev-bytes", out_bytes)
+        done = wait_task_event(bridge, "download_done", "t-r51-ev-bytes")
+        assert done["data"]["resumed"] is True and done["data"]["resumeMode"] == "resumed_bytes", done
+        invoke(bridge, "unpin_task_key", {"task_id": "t-r51-ev-bytes"})
+        checks += 1
+        out_redl = pathlib.Path(tmp) / "r51-ev-redownload"
+        out_redl.mkdir(parents=True)
+        (out_redl / "part.bin").write_bytes(b"abc")
+        seen.update({"dl_first_done": 0, "dl_create": [("part.bin", 4)]})
+        run_resume("t-r51-ev-redownload", out_redl)
+        done = wait_task_event(bridge, "download_done", "t-r51-ev-redownload")
+        assert done["data"]["resumed"] is False and done["data"]["resumeMode"] == "redownloaded", done
+        invoke(bridge, "unpin_task_key", {"task_id": "t-r51-ev-redownload"})
+        checks += 1
+        out_done = pathlib.Path(tmp) / "r51-ev-existing"
+        out_done.mkdir(parents=True)
+        (out_done / "final.bin").write_bytes(b"12345")
+        seen.update({"dl_first_done": 0, "dl_create": [], "dl_return_existing": ["final.bin"]})
+        run_resume("t-r51-ev-existing", out_done)
+        done = wait_task_event(bridge, "download_done", "t-r51-ev-existing")
+        assert done["data"]["resumed"] is True and done["data"]["resumeMode"] == "resumed_existing", done
+        invoke(bridge, "unpin_task_key", {"task_id": "t-r51-ev-existing"})
+        checks += 1
+        out_unknown = pathlib.Path(tmp) / "r51-ev-unknown"
+        out_unknown.mkdir(parents=True)
+        (out_unknown / "part.bin").write_bytes(b"abc")
+        seen.update({"dl_first_done": 0, "dl_create": []})
+        seen.pop("dl_return_existing", None)
+        run_resume("t-r51-ev-unknown", out_unknown)
+        done = wait_task_event(bridge, "download_done", "t-r51-ev-unknown")
+        assert done["data"]["resumed"] is False and done["data"]["resumeMode"] == "unknown", done
+        invoke(bridge, "unpin_task_key", {"task_id": "t-r51-ev-unknown"})
+        checks += 1
+        out_cancel = pathlib.Path(tmp) / "r51-ev-cancel"
+        out_cancel.mkdir(parents=True)
+        (out_cancel / "part.bin").write_bytes(b"abc")
+        seen["waiting"] = threading.Event()
+        seen["gate"] = threading.Event()
+        seen["cancel_on_progress"] = True
+        seen.update({"dl_first_done": 0, "dl_create": []})
+        run_resume("t-r51-ev-cancel", out_cancel)
+        assert seen["waiting"].wait(2)
+        assert invoke(bridge, "cancel", {"mode": "pause"}) == {"ok": True}
+        seen["gate"].set()
+        paused = wait_task_event(bridge, "paused", "t-r51-ev-cancel")
+        assert paused["data"]["resumed"] is False and paused["data"]["resumeMode"] == "cancelled", paused
+        seen["cancel_on_progress"] = False
+        checks += 1
+        # Failed resume stays an explicit failure (never marked resumed).
+        run_resume("t-r51-ev-fail", pathlib.Path(tmp) / "r51-ev-fail", token="bad")
+        err = wait_task_event(bridge, "error", "t-r51-ev-fail")
+        assert err.get("phase") == "resume" and "找不到对应的解析记录" in err["message"], err
         checks += 1
         # R5: site login metadata comes from app.site_login, with no cookie values.
         sites = invoke(bridge, "login_sites")

@@ -36,6 +36,11 @@ interface RawTask {
   optionIndex?: number;
   optionTag?: string;
   choice?: string;
+  wantSubs?: boolean;
+  videoKey?: string;
+  platform?: string;
+  uploader?: string;
+  duration?: number;
   outDir?: string;
   resumeToken?: string;
   resumeMode?: string;
@@ -118,6 +123,11 @@ function normalize(raw: RawTask, index: number): DownloadTask {
     optionIndex: raw.optionIndex ?? 0,
     optionTag: raw.optionTag ?? '',
     choice: raw.choice ?? '',
+    wantSubs: raw.wantSubs,
+    videoKey: raw.videoKey ?? '',
+    platform: raw.platform ?? '',
+    uploader: raw.uploader ?? '',
+    duration: raw.duration ?? 0,
     outDir: raw.outDir ?? '',
     resumeToken: raw.resumeToken ?? '',
     resumeMode: raw.resumeMode ?? ''
@@ -153,6 +163,11 @@ function applyPatch(task: DownloadTask, patch: DownloadTaskPatch): DownloadTask 
     optionIndex: patch.optionIndex ?? task.optionIndex,
     optionTag: patch.optionTag ?? task.optionTag,
     choice: patch.choice ?? task.choice,
+    wantSubs: patch.wantSubs ?? task.wantSubs,
+    videoKey: patch.videoKey ?? task.videoKey ?? '',
+    platform: patch.platform ?? task.platform ?? '',
+    uploader: patch.uploader ?? task.uploader ?? '',
+    duration: patch.duration ?? task.duration ?? 0,
     outDir: patch.outDir ?? task.outDir,
     resumeToken: patch.resumeToken ?? task.resumeToken ?? '',
     resumeMode: patch.resumeMode ?? task.resumeMode ?? ''

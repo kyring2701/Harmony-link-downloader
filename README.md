@@ -10,7 +10,7 @@
 [![Release](https://img.shields.io/github/v/release/kyring2701/Harmony-link-downloader?include_prereleases&style=flat-square&color=4D6BFE)](https://github.com/kyring2701/Harmony-link-downloader/releases)
 [![License](https://img.shields.io/badge/License-GPL--3.0-4D6BFE?style=flat-square)](LICENSE)
 
-**[下载 Alpha 测试版](https://github.com/kyring2701/Harmony-link-downloader/releases/tag/v0.1.0-alpha.1)** · [完整功能清单](docs/FEATURES.md) · [开发记录](docs/PROJECT_DETAILS.md)
+**[下载 Alpha 测试版](https://github.com/kyring2701/Harmony-link-downloader/releases/tag/v0.1.0-alpha.1)** · [完整功能清单](docs/FEATURES.md) · [更新日志](docs/CHANGELOG.md) · [开发记录](docs/PROJECT_DETAILS.md)
 
 <p>
   <img src="docs/home-light.png" width="34%" alt="浅色首页" />
@@ -81,4 +81,4 @@ R5 已完成服务层共享能力：受控参数透传、续传 token→reparse�
 
 本项目为独立社区移植，遵循 [GPL-3.0](LICENSE) 及[第三方许可](notices/)，与华为、DeepSeek 无官方隶属关系。请仅下载有权保存的内容。
 
-[开发文档](docs/STATE.md) · [构建指南](docs/BUILD.md) · [反馈问题](https://github.com/kyring2701/Harmony-link-downloader/issues)
+[更新日志](docs/CHANGELOG.md) · [开发文档](docs/STATE.md) · [构建指南](docs/BUILD.md) · [反馈问题](https://github.com/kyring2701/Harmony-link-downloader/issues)

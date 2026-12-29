@@ -131,7 +131,8 @@ export class PythonBridge {
 
   /** 应用重启后重试：重新解析原链接，再把所选档位下载到原目录（保留临时文件）。 */
   restartDownload(sourceUrl: string, index: number, tag: string, wantSubs: boolean, outDir: string,
-    taskId: string, choice: string = ''): Ack {
+    taskId: string, choice: string = '', videoKey: string = '', title: string = '',
+    platform: string = '', uploader: string = '', duration: number = 0): Ack {
     const raw = linkdown.invoke('download', JSON.stringify({
       key: '',
       index: index,
@@ -141,6 +142,11 @@ export class PythonBridge {
       out_dir: outDir,
       task_id: taskId,
       reparse_url: sourceUrl,
+      video_key: videoKey,
+      title: title,
+      platform: platform,
+      uploader: uploader,
+      duration: duration,
     }));
     return parseAck(raw, 'invoke');
   }

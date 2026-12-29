@@ -66,7 +66,7 @@ interface RawOption {
 }
 
 interface RawVideo {
-  key?: Object; title?: Object; platform?: Object; extractor?: Object; uploader?: Object;
+  key?: Object; video_key?: Object; title?: Object; platform?: Object; extractor?: Object; uploader?: Object;
   duration?: Object; url?: Object; thumbnail?: Object; notice?: Object; gallery?: Object;
   novel?: Object; subs?: Object; options?: Object; collection?: Object;
   comment_count?: Object; danmaku?: Object; images?: Object; series_url?: Object;
@@ -75,7 +75,7 @@ interface RawVideo {
 interface RawParse extends RawVideo {
   error?: Object; body?: Object; act?: Object; videos?: Object; playlist?: Object;
   files?: Object; task_dir?: Object; note?: Object; cancelled?: Object; tag?: Object;
-  index?: Object; choice?: Object; resumed?: Object;
+  index?: Object; choice?: Object; resumed?: Object; resumeMode?: Object;
 }
 
 interface RawSub { path?: Object; lang?: Object; name?: Object; ext?: Object; title?: Object; }
@@ -84,7 +84,7 @@ interface RawPollReply { ok?: Object; error?: Object; events?: Object; }
 interface RawEvent {
   event?: Object; data?: Object; message?: Object; done?: Object; total?: Object;
   speed?: Object; stage?: Object; task_id?: Object; request_id?: Object; url?: Object;
-  phase?: Object; code?: Object; restart?: Object;
+  phase?: Object; code?: Object; restart?: Object; reselect?: Object; reason?: Object;
 }
 
 interface RawCollection { key?: Object; kind?: Object; title?: Object; current?: Object; count?: Object; pos?: Object; }
@@ -174,13 +174,13 @@ const OPTION_KNOWN_KEYS: string[] = [
   'format', 'convert', 'limit', 'video_order'
 ];
 const VIDEO_KNOWN_KEYS: string[] = [
-  'key', 'title', 'platform', 'extractor', 'uploader', 'duration', 'url', 'thumbnail', 'notice',
+  'key', 'video_key', 'title', 'platform', 'extractor', 'uploader', 'duration', 'url', 'thumbnail', 'notice',
   'gallery', 'novel', 'subs', 'options', 'collection', 'comment_count', 'danmaku', 'images',
   'series_url', 'extra'
 ];
 const PARSE_KNOWN_KEYS: string[] = VIDEO_KNOWN_KEYS.concat([
   'error', 'body', 'act', 'videos', 'playlist', 'files', 'task_dir', 'note', 'cancelled', 'tag',
-  'index', 'choice', 'resumed'
+  'index', 'choice', 'resumed', 'resumeMode'
 ]);
 
 /** 保留原版新增/未知字段（JSON 可序列化值），不参与业务判断也不丢弃。 */
@@ -363,6 +363,7 @@ function normalizeVideo(raw: Object | null | undefined, warnings: string[]): Vid
   const r = raw as RawParse;
   const out: VideoInfo = {};
   out.key = asString(r.key, '');
+  out.video_key = asString(r.video_key, '');
   let title = asString(r.title, '');
   if (title.length === 0) {
     title = '未命名';
@@ -437,6 +438,7 @@ export function normalizePythonParse(raw: Object | null | undefined): PythonPars
     }
     const one = normalizeVideo(r, warnings);
     out.key = one.key;
+    out.video_key = one.video_key;
     out.title = one.title;
     out.platform = one.platform;
     out.uploader = one.uploader;
@@ -555,6 +557,8 @@ function normalizeDownloadData(raw: Object | null | undefined, warnings: string[
   out.tag = asString(r.tag, '');
   out.index = asNumber(r.index, 0);
   out.choice = asString(r.choice, '');
+  out.resumed = asBool(r.resumed, false);
+  out.resumeMode = asString(r.resumeMode, '');
   const extraDownload = copyUnknownFields(raw as Object, PARSE_KNOWN_KEYS);
   if (extraDownload !== undefined) {
     out.extra = extraDownload;
@@ -612,6 +616,12 @@ export function normalizePythonEvent(raw: Object | null | undefined): PythonEven
     }
     if (typeof r.restart === 'boolean') {
       ev.restart = r.restart as boolean;
+    }
+    if (typeof r.reselect === 'boolean') {
+      ev.reselect = r.reselect as boolean;
+    }
+    if (typeof r.reason === 'string') {
+      ev.reason = r.reason as string;
     }
     const numeric: string[] = ['done', 'total', 'speed'];
     for (let i = 0; i < numeric.length; i++) {

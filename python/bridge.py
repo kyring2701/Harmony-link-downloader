@@ -64,6 +64,9 @@ DOWNLOAD_ARGS = {
     'task_id': ('str', 128, False), 'tag': ('str', 512, False), 'pick': ('str', 512, False),
     'reparse_url': ('str', 65536, False), 'playlet': ('str', 16384, False),
     'private_pick': ('str', 256, False),
+    'video_key': ('str', 1024, False), 'title': ('str', 4096, False),
+    'platform': ('str', 256, False), 'uploader': ('str', 1024, False),
+    'duration': ('number', 0, False),
 }
 RESUME_ARGS = {
     'token': ('str', 16384, True), 'out_dir': ('str', 2048, False),
@@ -431,6 +434,20 @@ class _Callback:
         emit(event='progress', task_id=self.task_id, done=0, total=0, speed=0, stage=str(text or ''))
 
 
+class _ResumeCallback(_Callback):
+    """记录首次进度值，作为是否真的复用了已有字节的证据（不凭尝试过就宣称续传成功）。"""
+    def __init__(self, task_id=''):
+        super().__init__(task_id)
+        self.first_done = None
+        self.saw_progress = False
+
+    def on_progress(self, done, total, speed, stage):
+        self.saw_progress = True
+        if self.first_done is None:
+            self.first_done = int(done or 0)
+        super().on_progress(done, total, speed, stage)
+
+
 def _collect_keys(obj):
     keys = []
 
@@ -737,20 +754,148 @@ def _parse_worker(payload):
         STATE['busy'] = bool(STATE['download_busy'])
 
 
+class _Reselect(Exception):
+    """原视频/原档位无法唯一确认：保留进度并要求用户重新选择，绝不静默换。"""
+    def __init__(self, reason, message):
+        super().__init__(message)
+        self.reason = reason
+
+
+def _match_restart_video(reparsed, payload):
+    videos = reparsed.get('videos')
+    if str(reparsed.get('key') or '').startswith('parse:'):
+        candidates = [reparsed]
+    elif isinstance(videos, list) and videos:
+        candidates = [v for v in videos if isinstance(v, dict)]
+    else:
+        candidates = [reparsed]
+    candidates = [v for v in candidates if isinstance(v, dict)]
+    expected_vk = str(payload.get('video_key') or '')
+    title = str(payload.get('title') or '')
+    platform = str(payload.get('platform') or '')
+    uploader = str(payload.get('uploader') or '')
+    duration = payload.get('duration')
+    if expected_vk:
+        matched = [v for v in candidates if str(v.get('video_key') or '') == expected_vk]
+        if len(matched) == 1:
+            return matched[0]
+        if len(matched) > 1:
+            raise _Reselect('video_ambiguous', '解析结果里有多个相同的视频，无法确认原视频。已保留进度，请重新解析后选择。')
+        raise _Reselect('video_missing', '原来的视频已不在这个链接的解析结果里。已保留进度，请重新解析后选择。')
+    if title or platform or uploader or duration not in (None, '', 0):
+        def same(v):
+            if title and str(v.get('title') or '') != title:
+                return False
+            if platform and str(v.get('platform') or '') != platform:
+                return False
+            if uploader and str(v.get('uploader') or '') != uploader:
+                return False
+            if duration not in (None, '', 0):
+                try:
+                    if abs(float(v.get('duration') or 0) - float(duration)) > 0.5:
+                        return False
+                except (TypeError, ValueError):
+                    return False
+            return True
+        matched = [v for v in candidates if same(v)]
+        if len(matched) == 1:
+            return matched[0]
+        if len(matched) > 1:
+            raise _Reselect('video_ambiguous', '解析结果里有多个相同标题的视频，无法确认原视频。已保留进度，请重新解析后选择。')
+        raise _Reselect('video_missing', '原来的视频已不在这个链接的解析结果里。已保留进度，请重新解析后选择。')
+    if len(candidates) == 1:
+        return candidates[0]
+    raise _Reselect('video_ambiguous', '原任务没有保存视频标识，且链接解析出多个视频。已保留进度，请重新解析后选择。')
+
+
+def _option_signature(opt):
+    """原版选项签名：上游 parse_results._choice 的规范 JSON 字符串。"""
+    if isinstance(opt, dict):
+        return str(opt.get('choice') or '')
+    return ''
+
+
 def _pick_restart_index(video, payload):
-    idx = int(payload.get('index') or 0)
     options = video.get('options') or []
+    if not isinstance(options, list) or not options:
+        raise _Reselect('option_missing', '重新解析后没有可选画质或格式。已保留进度，请重新解析后选择。')
     choice = str(payload.get('choice') or '')
-    if choice and isinstance(options, list):
-        for i, opt in enumerate(options):
-            if isinstance(opt, dict) and str(opt.get('choice') or '') == choice:
-                return i
+    if choice:
+        matches = [i for i, o in enumerate(options) if _option_signature(o) == choice]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            raise _Reselect('option_ambiguous', '原画质/格式在新列表里出现多个相同签名，无法确认。已保留进度，请重新选择。')
+        raise _Reselect('option_changed', '原来的画质或格式已不可用（档位发生变化）。已保留进度，请重新选择。')
     tag = str(payload.get('tag') or '')
-    if tag and isinstance(options, list):
-        for i, opt in enumerate(options):
-            if isinstance(opt, dict) and str(opt.get('tag') or '') == tag:
-                return i
-    return idx
+    if tag:
+        matches = [i for i, o in enumerate(options) if isinstance(o, dict) and str(o.get('tag') or '') == tag]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            signatures = {_option_signature(options[i]) for i in matches}
+            if len(signatures) == 1:
+                return matches[0]
+            raise _Reselect('option_ambiguous', '原任务的标记对应多个不同画质/格式，无法确认。已保留进度，请重新选择。')
+        raise _Reselect('option_changed', '原来的标记已不可用（档位发生变化）。已保留进度，请重新选择。')
+    if len(options) == 1:
+        return 0
+    raise _Reselect('option_ambiguous', '原任务没有保存格式签名且存在多个画质/格式。已保留进度，请重新选择。')
+
+
+def _dir_snapshot(root):
+    snap = {}
+    try:
+        for dirpath, _, files in os.walk(root):
+            for name in files:
+                p = os.path.join(dirpath, name)
+                try:
+                    st = os.stat(p, follow_symlinks=False)
+                    if os.path.isfile(p) and not os.path.islink(p):
+                        snap[os.path.relpath(p, root)] = (st.st_size, st.st_mtime_ns)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return snap
+
+
+def _download_evidence(before, out_dir, result, cb):
+    """只有真实证据才认定复用；没有证据时返回 unknown。"""
+    payload_before = {k: v for k, v in before.items() if not os.path.basename(k).startswith('.')}
+    if not payload_before:
+        return 'new_directory'
+    files = result.get('files') if isinstance(result, dict) else None
+    if not isinstance(files, list):
+        files = []
+    reused_existing = False
+    touched = False
+    for f in files:
+        if not isinstance(f, str):
+            continue
+        try:
+            rel = os.path.relpath(f, out_dir)
+        except ValueError:
+            continue
+        if rel.startswith('..'):
+            continue
+        try:
+            st = os.stat(f, follow_symlinks=False)
+            now = (st.st_size, st.st_mtime_ns)
+        except OSError:
+            continue
+        if rel in before:
+            if before[rel] == now and st.st_size > 0:
+                reused_existing = True
+            else:
+                touched = True
+        else:
+            touched = True
+    if cb.first_done is not None and cb.first_done > 0:
+        return 'resumed_bytes'
+    if reused_existing and not touched:
+        return 'resumed_existing'
+    return 'redownloaded' if touched else 'unknown'
 
 
 def _download_worker(payload):
@@ -758,7 +903,9 @@ def _download_worker(payload):
     try:
         ab = STATE['ab']
         key = str(payload.get('key') or '')
+        reparsed = False
         if payload.get('reparse_url'):
+            reparsed = True
             emit(event='progress', task_id=task_id, done=0, total=0, speed=0, stage='重新解析原链接…')
             extracted = extract_links_from_text(str(payload['reparse_url']))
             if not extracted['ok']:
@@ -769,15 +916,22 @@ def _download_worker(payload):
             _remember_keys(reparsed)
             if reparsed.get('error'):
                 raise RuntimeError(str(reparsed['error']))
-            video = reparsed
-            videos = reparsed.get('videos')
-            if isinstance(videos, list) and videos and not reparsed.get('key'):
-                video = videos[0]
+            try:
+                video = _match_restart_video(reparsed, payload)
+            except _Reselect as e:
+                emit(event='error', phase='download', task_id=task_id, message=str(e),
+                     reselect=True, reason=e.reason)
+                return
             if not isinstance(video, dict) or not str(video.get('key') or '').startswith('parse:'):
                 raise RuntimeError('重新解析未返回可下载视频')
             key = str(video['key'])
             payload['key'] = key
-            picked = _pick_restart_index(video, payload)
+            try:
+                picked = _pick_restart_index(video, payload)
+            except _Reselect as e:
+                emit(event='error', phase='download', task_id=task_id, message=str(e),
+                     reselect=True, reason=e.reason)
+                return
             payload['index'] = picked
             options = video.get('options') or []
             picked_option = options[picked] if isinstance(options, list) and 0 <= picked < len(options) else {}
@@ -790,19 +944,34 @@ def _download_worker(payload):
                 _pin_task_key_locked(task_id, key)
         out_dir = payload.get('out_dir') or os.path.join(
             STATE['downloads'], time.strftime('%Y%m%d-%H%M%S') + '-%03d' % (int(time.time() * 1000) % 1000))
+        before = _dir_snapshot(out_dir)
         os.makedirs(out_dir, exist_ok=True)
         index = payload.get('index')
         choice = payload.get('choice')
         choice_arg = choice if isinstance(choice, str) and choice else (
             index if isinstance(index, str) and index else int(index or 0))
+        cb = _ResumeCallback(task_id)
         raw = ab.download(key, choice_arg, out_dir,
-                          _Callback(task_id), bool(payload.get('want_subs', True)),
+                          cb, bool(payload.get('want_subs', True)),
                           str(payload.get('pick') or ''))
         data = json.loads(raw)
         data['task_dir'] = out_dir
         data['key'] = key
         data['index'] = int(payload.get('index') or 0) if isinstance(payload.get('index'), int) else (choice_arg if isinstance(choice_arg, int) else 0)
         data['choice'] = str(payload.get('choice') or '') if isinstance(payload.get('choice'), str) else ''
+        if data.get('cancelled'):
+            data['resumed'] = False
+            data['resumeMode'] = 'cancelled'
+        elif data.get('error'):
+            data['resumed'] = False
+            data['resumeMode'] = 'failed'
+        else:
+            evidence = _download_evidence(before, out_dir, data, cb)
+            data['resumed'] = evidence in ('resumed_bytes', 'resumed_existing')
+            if reparsed:
+                data['resumeMode'] = 'reparse_reused' if data['resumed'] else 'reparse'
+            else:
+                data['resumeMode'] = evidence
         _log('download finished task=' + task_id + ' fields=' + ','.join(sorted(data.keys())) +
              ' cancelled=' + str(bool(data.get('cancelled'))))
         if data.get('cancelled') and STATE['cancel_mode'] == 'pause':
@@ -827,11 +996,8 @@ def _resume_worker(payload):
         out_dir = str(payload.get('out_dir') or '') or os.path.join(
             STATE['downloads'], time.strftime('%Y%m%d-%H%M%S') + '-resume')
         os.makedirs(out_dir, exist_ok=True)
-        existing = []
-        try:
-            existing = [n for n in os.listdir(out_dir) if n != '.job-owner']
-        except OSError:
-            existing = []
+        before = _dir_snapshot(out_dir)
+        existing = [n for n in before if not n.startswith('.')]
         emit(event='progress', task_id=task_id, done=0, total=0, speed=0, stage='核对原链接与恢复凭据…')
         raw = ab.video_resume(token, out_dir, _Callback(task_id))
         data = json.loads(raw) if isinstance(raw, str) else raw
@@ -842,6 +1008,7 @@ def _resume_worker(payload):
                 'error': '已取消', 'cancelled': True, 'task_dir': out_dir,
                 'key': '', 'choice': str(payload.get('choice') or ''),
                 'index': int(payload.get('index') or 0),
+                'resumed': False, 'resumeMode': 'cancelled',
             })
             return
         if data.get('error'):
@@ -860,15 +1027,16 @@ def _resume_worker(payload):
         choice = data.get('choice')
         if isinstance(choice, str) and choice:
             choice_arg = choice
-        elif isinstance(payload.get('choice'), str) and payload.get('choice'):
-            choice_arg = payload.get('choice')
         else:
-            choice_arg = int(payload.get('index') or 0)
+            emit(event='error', phase='resume', task_id=task_id, restart=False,
+                 message='恢复接口没有返回明确的画质或格式。已保留进度，请重新选择。')
+            return
         with KEYS_LOCK:
             if key not in STATE['keys']:
                 STATE['keys'].append(key)
             _pin_task_key_locked(task_id, key)
-        raw = ab.download(key, choice_arg, out_dir, _Callback(task_id),
+        cb = _ResumeCallback(task_id)
+        raw = ab.download(key, choice_arg, out_dir, cb,
                           bool(payload.get('want_subs', True)),
                           str(payload.get('pick') or ''))
         result = json.loads(raw)
@@ -876,7 +1044,16 @@ def _resume_worker(payload):
         result['key'] = key
         result['choice'] = choice_arg if isinstance(choice_arg, str) else str(result.get('choice') or '')
         result['index'] = int(payload.get('index') or 0)
-        result['resumed'] = True
+        if result.get('cancelled'):
+            result['resumed'] = False
+            result['resumeMode'] = 'cancelled'
+        elif result.get('error'):
+            result['resumed'] = False
+            result['resumeMode'] = 'failed'
+        else:
+            evidence = _download_evidence(before, out_dir, result, cb)
+            result['resumed'] = evidence in ('resumed_bytes', 'resumed_existing')
+            result['resumeMode'] = evidence
         _log('resume finished task=' + task_id + ' fields=' + ','.join(sorted(result.keys())) +
              ' cancelled=' + str(bool(result.get('cancelled'))))
         if result.get('cancelled') and STATE['cancel_mode'] == 'pause':

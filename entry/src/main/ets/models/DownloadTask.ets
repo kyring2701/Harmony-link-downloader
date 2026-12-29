@@ -47,6 +47,13 @@ export interface DownloadTask extends TaskRec {
   optionIndex: number;
   optionTag: string;
   choice: string;
+  /** 入队时记录的下载偏好：恢复/重新解析时沿用，不因之后修改全局开关而漂移。 */
+  wantSubs?: boolean;
+  /** 稳定作品标识与元数据：重新解析后核对仍是原视频，禁止静默换成其它视频。 */
+  videoKey?: string;
+  platform?: string;
+  uploader?: string;
+  duration?: number;
   outDir: string;
   /** 任务是否需要重新登录（统一任务边界用；由错误/状态推断时可不填）。 */
   needsLogin?: boolean;
@@ -81,6 +88,11 @@ export interface DownloadTaskPatch {
   optionIndex?: number;
   optionTag?: string;
   choice?: string;
+  wantSubs?: boolean;
+  videoKey?: string;
+  platform?: string;
+  uploader?: string;
+  duration?: number;
   outDir?: string;
   resumeMode?: string;
   resumeToken?: string;

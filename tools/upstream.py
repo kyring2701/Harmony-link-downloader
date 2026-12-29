@@ -1118,7 +1118,6 @@ def sync(root: Path, repo_arg=None, commit=None, dry_run=False, report_path=None
         new_lock["upstream"]["baseline_hashes"] = new_baseline
         new_lock["patches"] = new_patches
         lock_bytes = lock_json_bytes(new_lock)
-        old_lock_bytes = (root / LOCK_REL).read_bytes()
         # Shared preflight: identical for dry-run and write.
         for rel, payload in mutations.items():
             if payload is not None and rel.endswith(".py") and (
@@ -1207,7 +1206,7 @@ def cmd_lock(root: Path, repo_arg, commit, python_version=None,
         raise UpstreamError("missing pan/go.mod")
     if "pan/go.mod" in baseline and sha256_bytes(go_mod.read_bytes()) != baseline["pan/go.mod"]:
         raise UpstreamError("pan/go.mod is locally modified; restore baseline before regenerating lock")
-    from pan_build_cache import parse_go_directive, sha256_file
+    from pan_build_cache import parse_go_directive
     go_directive, _ = parse_go_directive(go_mod)
     if not go_directive:
         raise UpstreamError("cannot parse go directive in pan/go.mod")

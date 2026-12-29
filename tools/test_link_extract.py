@@ -2,7 +2,6 @@
 """离线回归：统一链接提取（加载真实 python/bridge.py 与上游 app/core/links.py）。"""
 import importlib.util
 import os
-import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 spec = importlib.util.spec_from_file_location('linkdown_bridge_under_test', os.path.join(ROOT, 'python', 'bridge.py'))

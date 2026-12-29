@@ -219,7 +219,7 @@ func (s *server) handle(req request) {
 		s.inflight[req.ID] = cancel
 		s.mu.Unlock()
 	}
-	if methods[req.Method].inline {
+	if m, _ := lookupMethod(req.Method); m.inline {
 		s.run(ctx, cancel, req)
 		return
 	}
@@ -414,13 +414,6 @@ var methods = map[string]method{
 	"getSettings": {inline: false, run: func(s *server, ctx context.Context, p params) (any, error) {
 		return s.core.Queue.Settings(), nil
 	}},
-	"setSpeedBudget": {inline: true, run: func(s *server, ctx context.Context, p params) (any, error) {
-		if p.SpeedBudgetKB == nil {
-			return nil, errors.New("缺少 speedBudgetKB")
-		}
-		s.core.Queue.SetSpeedBudgetKB(*p.SpeedBudgetKB)
-		return nil, nil
-	}},
 	"saveSettings": {inline: false, run: func(s *server, ctx context.Context, p params) (any, error) {
 		if p.Settings == nil {
 			return nil, errors.New("缺少设置")
@@ -526,8 +519,27 @@ var methods = map[string]method{
 	}},
 }
 
-func (s *server) dispatch(ctx context.Context, name string, p params) (any, error) {
+// ohosMethods 是鸿蒙移植新增的进程内扩展，不属于跨端 protocol.json 契约。
+var ohosMethods = map[string]method{
+	"setSpeedBudget": {inline: true, run: func(s *server, ctx context.Context, p params) (any, error) {
+		if p.SpeedBudgetKB == nil {
+			return nil, errors.New("缺少 speedBudgetKB")
+		}
+		s.core.Queue.SetSpeedBudgetKB(*p.SpeedBudgetKB)
+		return nil, nil
+	}},
+}
+
+func lookupMethod(name string) (method, bool) {
+	if m, ok := ohosMethods[name]; ok {
+		return m, true
+	}
 	m, ok := methods[name]
+	return m, ok
+}
+
+func (s *server) dispatch(ctx context.Context, name string, p params) (any, error) {
+	m, ok := lookupMethod(name)
 	if !ok {
 		return nil, fmt.Errorf("未知的方法：%s", name)
 	}

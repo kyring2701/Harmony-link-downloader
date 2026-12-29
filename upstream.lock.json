@@ -25,7 +25,7 @@
       "base_commit": "a5bdd54ce74774f7bcad5afd86db3117f0cf4d49",
       "id": "pan-engine-ohos-speed-limit",
       "path": "patches/0002-pan-engine-ohos-speed-limit.patch",
-      "sha256": "7e90d42c6d1ee155c0d5f1bf7224a37a1c6c634ee2083f1bc9f165129d14425d",
+      "sha256": "ca24ac17ce440c154ad1df1ce165ebce352ca2d9d3c5a464f66d902b5a510258",
       "target": "pan/cmd/pan-engine/main.go",
       "version": 1
     },

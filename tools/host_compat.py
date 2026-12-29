@@ -139,7 +139,6 @@ def load_python_symbols(root):
                             syms[t.id] = {"kind": "assign", "value": ast.unparse(n.value)}
             modules[mod] = syms
     # 解析 android_bridge 的 `import x as _part_x` 及其符号赋值。
-    ab = modules.get("android_bridge", {})
     alias = {}
     for mod, syms in modules.items():
         pass
@@ -177,7 +176,7 @@ def resolve_android_symbol(modules, alias, name):
 
 
 def scan_python_contract(root):
-    errors, resolved, files = [], {}, {}
+    errors, resolved = [], {}
     modules, alias = load_python_symbols(root)
     for name, (mod, expected) in PYTHON_CONTRACT.items():
         if mod == "android_bridge":
@@ -233,30 +232,31 @@ def _go_structs(src):
 
 
 def _go_methods(src):
-    # 仅解析 main.go 中 methods map 的顶层 "name": { ... run: ...} 项。
-    start = src.find("var methods = map[string]method{")
-    if start < 0:
-        return {}
-    depth, i = 0, start
-    end = len(src)
-    while i < len(src):
-        ch = src[i]
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                end = i
-                break
-        i += 1
-    body = src[start:end]
-    keys = [(m.start(), m.group(1)) for m in re.finditer(r'^\t"([\w]+)":\s*\{', body, re.M)]
+    # 解析 main.go 中上游 methods 与鸿蒙扩展 ohosMethods 两个 map 的顶层项。
     methods = {}
-    for idx, (pos, name) in enumerate(keys):
-        nxt = keys[idx + 1][0] if idx + 1 < len(keys) else len(body)
-        chunk = body[pos:nxt]
-        inline = bool(re.search(r"inline:\s*true", chunk))
-        methods[name] = {"inline": inline}
+    for decl in ("var methods = map[string]method{", "var ohosMethods = map[string]method{"):
+        start = src.find(decl)
+        if start < 0:
+            continue
+        depth, i = 0, start
+        end = len(src)
+        while i < len(src):
+            ch = src[i]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    end = i
+                    break
+            i += 1
+        body = src[start:end]
+        keys = [(m.start(), m.group(1)) for m in re.finditer(r'^\t"([\w]+)":\s*\{', body, re.M)]
+        for idx, (pos, name) in enumerate(keys):
+            nxt = keys[idx + 1][0] if idx + 1 < len(keys) else len(body)
+            chunk = body[pos:nxt]
+            inline = bool(re.search(r"inline:\s*true", chunk))
+            methods[name] = {"inline": inline}
     return methods
 
 
@@ -281,7 +281,6 @@ def scan_go_contract(root):
         methods.setdefault("shutdown", {"inline": True, "special": True})
     structs = _go_structs(src)
     params = structs.get("params", {})
-    response = structs.get("response", {})
     version = None
     vm = re.search(r'version\s*=\s*"([^"]+)"', src)
     if vm:
@@ -482,7 +481,6 @@ def build_manifest(root):
         if methods is not None:
             d["methods"] = list(methods)
         return d
-    py_methods = [n for n in PYTHON_CONTRACT if not n.startswith("_") and "." not in n and n not in ("comments_fetch",)]
     bridge_src = (root / "python" / "bridge.py").read_text(encoding="utf-8")
     m_rpc = re.search(r"RPC_CALL_WHITELIST\s*=\s*frozenset\(\{(.*?)\}\)", bridge_src, re.S)
     rpc_whitelist = sorted(re.findall(r"['\"]([\w]+)['\"]", m_rpc.group(1))) if m_rpc else []

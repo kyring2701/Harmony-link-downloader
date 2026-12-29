@@ -443,7 +443,7 @@ class EngineTest(unittest.TestCase):
     def test_engine_side(self):
         want = {'openShare': {'link', 'pwd'}, 'tgDialogs': {'kind'}, 'tgOpen': {'url', 'token'}, 'shutdown': set(), 'cancel': {'request'}, 'removeMany': {'ids', 'deleteFile'}}
         self.assertEqual(want, {k: self.methods.get(k) for k in want})
-        inline = set(re.findall(r'"(\w+)":\s*\{inline: true,', read(ENGINE)))
+        inline = set(re.findall(r'"(\w+)":\s*\{inline: true,', read(ENGINE).split('var ohosMethods', 1)[0]))
         self.assertTrue({'cancel', 'pause', 'resume', 'listTasks'} <= inline <= set(self.methods))
         self.assertFalse({'tgScan', 'openShare', 'saveSettings'} & inline)
         with self.assertRaisesRegex(AssertionError, '不是直接写出来的'):

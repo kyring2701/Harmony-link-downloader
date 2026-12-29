@@ -69,7 +69,7 @@ jobs:
           python-version: '3.13'
       - uses: actions/setup-go@v7
         with:
-          go-version-file: pan/go.mod
+          go-version: '1.27.5'
           cache-dependency-path: pan/go.sum
       - name: 检查
         run: python -X utf8 tools/release_check.py ${{ matrix.what }}
@@ -85,7 +85,7 @@ jobs:
           python-version: '3.13'    # Chaquopy 装手机里的 Python 依赖要用同一个版本
       - uses: actions/setup-go@v7
         with:
-          go-version-file: pan/go.mod
+          go-version: '1.27.5'
           cache-dependency-path: pan/go.sum
       - uses: actions/setup-java@v6
         with:

@@ -17,7 +17,7 @@
       "base_commit": "a5bdd54ce74774f7bcad5afd86db3117f0cf4d49",
       "id": "fastdl-ohos-speed-limit",
       "path": "patches/0001-fastdl-ohos-speed-limit.patch",
-      "sha256": "f31db0a05f0a6b126c76792d0dd74942cd442fc2fcca784de2b12685ece86ddd",
+      "sha256": "0d087a19c6cfff6d5f6d9e40e33e9dc2f9f082f946eb8b949a36fc76d9c99782",
       "target": "app/fastdl.py",
       "version": 1
     },

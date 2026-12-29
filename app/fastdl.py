@@ -673,7 +673,7 @@ class _Seg:
     want：正在等服务器给多少字节；first：什么时候开始有数据的；patience：还没收到过数据时最多等几秒；by：负责它的连接；
     mark、seen：从什么时候、收到多少起算现在的速度；hold：看多少秒才下结论；trial：试着多开的那条在下（见 _try_more）"""
     __slots__ = ('start', 'end', 'done', 'writing', 'busy', 'fetch_start', 'recv', 'last_recv', 'want', 'first', 'patience', 'by',
-                 'mark', 'seen', 'hold', 'trial')
+                 'mark', 'seen', 'hold', 'trial', 'crawl_tries')
 
     def __init__(self, start, end, done=0):
         self.start, self.end, self.done = start, end, done
@@ -688,6 +688,7 @@ class _Seg:
         self.by = None
         self.mark, self.seen, self.hold = 0.0, 0, SPARE_WAIT
         self.trial = False
+        self.crawl_tries = 0
 
     def pos(self):
         return self.start + self.done
@@ -1192,7 +1193,7 @@ class FastDownloader:
                             self._drop(s)
                     elif s.trial and not s.recv and self._live > 1 and s.stuck(now, self._reply):
                         self._give_back(self._drop(s))
-                    elif ((stuck := s.stuck(now, self._reply)) or self._crawls(s, now)) and self._zombies < max(24, 3 * self.connections):
+                    elif ((stuck := s.stuck(now, self._reply)) or (s.crawl_tries < 2 and self._crawls(s, now))) and self._zombies < max(24, 3 * self.connections):
                         i = s.by.url_i % len(self.urls)
                         if stuck and not s.recv:
                             nobody = self._last_data <= s.fetch_start       # 大家都没有数据：不能怪它（多半是断网了），只记下来，下次先问别的
@@ -1216,6 +1217,7 @@ class FastDownloader:
                             self.stalls += 1
                         else:
                             rest.hold = min(2 * s.hold, STALL_MAX)
+                            rest.crawl_tries = s.crawl_tries + 1
                             self.switches += 1
                         if again:
                             fresh.append((url_i, rest))
@@ -1266,6 +1268,7 @@ class FastDownloader:
         else:
             s = max(busy, key=lambda s: s.splittable())
             rest = _Seg(s.end - s.splittable() // 2, s.end)
+            rest.crawl_tries = s.crawl_tries
             s.end = rest.start
             self._segs.append(rest)
         rest.busy = rest.trial = True
@@ -1312,6 +1315,7 @@ class FastDownloader:
         """不等这条连接了（调用时拿着锁）：它没下完的部分改成新的一段返回。它哪天醒过来，发现没活干，自己就结束"""
         cur = s.end - s.splittable()
         rest = _Seg(cur, s.end)
+        rest.crawl_tries = s.crawl_tries
         s.end = cur
         self._segs.remove(s)
         self._segs.append(rest)

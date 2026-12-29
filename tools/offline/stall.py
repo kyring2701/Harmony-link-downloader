@@ -173,12 +173,11 @@ class StallDirectTest(unittest.TestCase):
     def run_direct(self, everything, seconds):
         """下到一半，正在下的连接都变成一秒 20 KB；everything：以后新开的也一样。返回 (下载器, 内容, 变慢以后又请求了几次)"""
         bad, sent, late = threading.Event(), [0], []
-        initial_starts = {i * len(self.DATA) // 4 for i in range(4)}
 
         def serve(h, _n):
             a, b = map(int, h.headers['Range'][6:].split('-'))
             fine = bad.is_set() and not everything
-            if bad.is_set() and a not in initial_starts:
+            if bad.is_set():
                 late.append(a)
             h.send_response(206)
             h.send_header('Content-Range', f'bytes {a}-{b}/{len(self.DATA)}')

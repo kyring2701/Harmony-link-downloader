@@ -19,8 +19,9 @@ fs.mkdirSync(outDir, { recursive: true });
 const rewrite = (code) => code
   .replace(/require\("\.\.\/models\/AppModels"\)/g, 'require("./AppModels.cjs")')
   .replace(/require\("\.\.\/models\/DownloadTask"\)/g, 'require("./DownloadTask.cjs")')
-  .replace(/require\("\.\/AppModels"\)/g, 'require("./AppModels.cjs")');
-for (const rel of ['models/AppModels.ets', 'models/DownloadTask.ets', 'stores/DownloadStore.ets']) {
+  .replace(/require\("\.\/AppModels"\)/g, 'require("./AppModels.cjs")')
+  .replace(/require\("\.\.\/services\/TaskCompat"\)/g, 'require("./TaskCompat.cjs")');
+for (const rel of ['models/AppModels.ets', 'models/PanModels.ets', 'models/DownloadTask.ets', 'services/TaskCompat.ets', 'stores/DownloadStore.ets']) {
   const src = fs.readFileSync(path.join(root, 'entry/src/main/ets', rel), 'utf8');
   const js = ts.transpileModule(src, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText;
   const name = path.basename(rel).replace('.ets', '.cjs');

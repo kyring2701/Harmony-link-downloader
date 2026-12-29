@@ -12,6 +12,8 @@ import {
   PanSaveSettingsParams
 } from '../models/PanModels';
 import { PanBridge } from './PanBridge';
+import { normalizePanTask } from './TaskCompat';
+import { Capabilities } from './Capabilities';
 import { AssetKeyAccess, resolveMasterKey } from './AssetKeyPolicy';
 
 const PAN_KEY_ALIAS = 'com.videodl.app.pan.master.v1';
@@ -111,7 +113,12 @@ export class PanService {
       const updated = data.updated;
       if (updated !== undefined && updated !== null) {
         for (let i = 0; i < updated.length; i++) {
-          const incoming = updated[i];
+          const norm = normalizePanTask(updated[i]);
+          if (!norm.valid || norm.task === null) {
+            this.onNotice('忽略无效网盘任务: ' + norm.errors.join('; '));
+            continue;
+          }
+          const incoming = norm.task;
           const prev = this.tasks.get(incoming.id);
           this.tasks.set(incoming.id, incoming);
           const item = this.progress.get(incoming.id);
@@ -273,7 +280,12 @@ export class PanService {
       const listed = await this.call('listTasks', new Object(), 15000) as PanTaskView[];
       if (Array.isArray(listed)) {
         for (let i = 0; i < listed.length; i++) {
-          this.tasks.set(listed[i].id, listed[i]);
+          const norm = normalizePanTask(listed[i]);
+          if (norm.valid && norm.task !== null) {
+            this.tasks.set(norm.task.id, norm.task);
+          } else {
+            this.onNotice('忽略无效网盘任务: ' + norm.errors.join('; '));
+          }
         }
       }
     } catch (e) {
@@ -408,12 +420,31 @@ export class PanService {
   }
 
   /** 运行时引擎带宽预算（KB/s），仅供应用内跨引擎协调器调用；不写入用户设置。 */
+  private speedBudgetDegraded: boolean = false;
+
   async setSpeedBudgetKB(kb: number): Promise<void> {
-    if (!this.ready) {
+    if (!this.ready || this.speedBudgetDegraded) {
       return;
     }
     const p: Record<string, number> = { 'speedBudgetKB': kb };
-    await this.call('setSpeedBudget', p, 8000);
+    try {
+      await this.call('setSpeedBudget', p, 8000);
+    } catch (e) {
+      // 旧引擎没有该扩展命令时安全降级（不再下发），其它错误原样抛出。
+      const err = e as BusinessError;
+      const msg = err.message ?? String(e);
+      if (msg.indexOf('未知的方法') >= 0 || msg.indexOf('unknown method') >= 0) {
+        this.speedBudgetDegraded = true;
+        return;
+      }
+      throw e as Error;
+    }
+  }
+
+  private assertProviderOpen(provider: string): void {
+    if (!Capabilities.providerAllowed(provider)) {
+      throw new Error('该平台暂缓开放或尚未完成兼容: ' + provider);
+    }
   }
 
   async saveSettings(next: PanSettings): Promise<void> {
@@ -428,6 +459,7 @@ export class PanService {
   }
 
   async openShare(link: PanShareLink, pwd: string): Promise<PanOpenResult> {
+    this.assertProviderOpen(link.provider);
     const p: PanOpenShareParams = { link: link, pwd: pwd };
     // BT 磁力/种子元数据最多等待约 3 分钟
     const timeout = link.provider === 'torrent' ? 200000 : 45000;
@@ -445,6 +477,7 @@ export class PanService {
   }
 
   async loginToken(provider: string, token: string): Promise<PanAccount> {
+    this.assertProviderOpen(provider);
     const p: PanLoginTokenParams = { provider: provider, token: token };
     const acc = await this.call('loginToken', p, 45000) as PanAccount;
     await this.refreshAccounts();
@@ -530,6 +563,7 @@ export class PanService {
   }
 
   async startQR(provider: string): Promise<PanQRView> {
+    this.assertProviderOpen(provider);
     const p: PanProviderParams = { provider: provider };
     return await this.call('startQR', p, 45000) as PanQRView;
   }

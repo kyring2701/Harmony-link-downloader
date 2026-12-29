@@ -70,3 +70,10 @@
 2. 百度/夸克/123 真实账号刷新、扫码复验、提取码、目录浏览、真实网盘下载与重启恢复：已有账号可显示，但缺少用户指定的合法测试链接/需要用户参与扫码；本轮未做云端写操作。
 3. PikPak 真实授权（需代理与用户登录）、Mega 公开链接回归（本轮无新测试链接；上一轮模拟器通过）；UC/迅雷按用户要求暂缓，不测试。
 4. 原版未移植高级能力（完整转码/剪辑、视频嗅探、字幕全面支持等）不在本轮范围。
+
+## R2/8 增量（上游同步、兼容层、能力与真实契约）
+- 上游同步：新增 `tools/upstream.py status`（只读 `git ls-remote` 最新 main + 分类/dry-run，网络失败明确 NOT up to date）；`sync` 默认 dry-run 解析最新，正式写入必须显式 `--commit SHA`；统一保护未提交/暂存/删除/重命名/未跟踪/类型冲突，无关修改不阻塞；事务备份实际修改路径、失败回滚并校验，恢复失败不吞异常，支持中断事务识别；dry-run 与正式同步共用 Python 3.12 语法/依赖/路径/补丁/本地修改预检；Gradle 依赖一致性覆盖 yt-dlp、yt-dlp-ejs、requests、segno、mutagen。`tools/test_upstream.py` 26 项通过。
+- 兼容层：`python/bridge.py` 保留业务调用白名单；
+`tools/host_compat.py` 静态扫描 Python AST 与 Go 命令/协议，生成 `entry/src/main/ets/generated/Capabilities.ets` 与 `docs/API_INVENTORY.md`；`services/Capabilities.ets` 提供五维能力、Provider 开放策略（Telegram/UC/迅雷暂缓、未知默认不开放）与轻量设置描述；`services/PanService.ets` 接入 Provider 策略与旧引擎 `setSpeedBudget` 降级；`services/TaskCompat.ets` 在服务边界统一 Python/Go 任务状态、进度、错误与媒体格式；`DownloadStore.ets` 增加 schemaVersion=2 幂等迁移并保留未知较新版本/损坏数据。`tools/test_contracts.py` 8 项、`tools/test_compat.mjs` 89 assertions、`tools/test_store.mjs` 54 assertions、`tools/test_bridge.py` 通过。
+- GitHub Actions：新增 `.github/workflows/upstream-check.yml`（每日 + workflow_dispatch，contents: read，无密钥、无构建，只读静态分类并写 Job Summary）。
+- 设备：本轮尚未执行 HAP/模拟器/真机烟测（以最终验证记录为准）。

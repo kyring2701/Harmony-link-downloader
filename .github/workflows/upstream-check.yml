@@ -1,0 +1,104 @@
+name: upstream-check
+
+on:
+  schedule:
+    - cron: '17 2 * * *' # 每日一次（UTC 02:17 / 北京时间 10:17）
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Read-only latest upstream check (no build, no upstream code execution)
+        run: |
+          set -u
+          mkdir -p .build/reports
+          set +e
+          python3 tools/upstream.py status --json --report .build/reports/upstream-status.json > .build/reports/status.out 2> .build/reports/status.err
+          rc=$?
+          set -e
+          echo "status_exit=$rc"
+          if [ "$rc" -ne 0 ]; then
+            {
+              echo "## 上游更新检测：失败（不判定为最新）"
+              echo ""
+              echo '```'
+              tail -n 20 .build/reports/status.out || true
+              tail -n 20 .build/reports/status.err || true
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+      - name: Write Job Summary (static analysis only)
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          from pathlib import Path
+          p = Path(".build/reports/upstream-status.json")
+          r = json.loads(p.read_text(encoding="utf-8"))
+          lines = ["## 上游更新检测（只读静态分析）", ""]
+          lines.append("- 锁定版本: `%s`" % (r.get("old_commit") or "?"))
+          lines.append("- 上游最新 main: `%s`" % (r.get("latest_commit") or "?"))
+          lines.append("- 结论: %s" % r.get("message", ""))
+          if r.get("up_to_date"):
+              lines.append("- 无变化，立即结束；未构建、未修改任何文件。")
+          elif r.get("update_available"):
+              lines.append("- 存在变化；仅生成摘要，不自动合并/推送/发布/改 README/创建 Issue。")
+              cats = r.get("categories", {})
+              lines.append("")
+              lines.append("### 文件分类")
+              for k in sorted(cats):
+                  lines.append("- %s: %s" % (k, cats[k]))
+              changed = r.get("changed", [])
+              lines.append("")
+              lines.append("### 变更文件（前 50 条，共 %d）" % len(changed))
+              for c in changed[:50]:
+                  lines.append("- %s `%s` -> `%s`" % (c.get("status"), c.get("old") or "-", c.get("new") or "-"))
+              proto_paths = [c for c in changed if "protocol.json" in str(c) or "pan-engine/main.go" in str(c)]
+              lines.append("")
+              lines.append("### 协议变化")
+              if proto_paths:
+                  for c in proto_paths:
+                      lines.append("- `%s` (%s)" % (c.get("new") or c.get("old"), c.get("status")))
+                  lines.append("- 需人工复核 Go 协议/命令/参数字段；本次未执行上游代码。")
+              else:
+                  lines.append("- 未触及 pan/protocol.json 或 pan-engine/main.go。")
+              blocker_cats = {}
+              for b in r.get("blockers", []):
+                  blocker_cats[b.get("category", "unknown")] = blocker_cats.get(b.get("category", "unknown"), 0) + 1
+              lines.append("")
+              lines.append("### 阻塞摘要（%d）" % len(r.get("blockers", [])))
+              for k, v in sorted(blocker_cats.items()):
+                  lines.append("- %s: %d" % (k, v))
+              for b in r.get("blockers", [])[:30]:
+                  lines.append("- [%s] `%s`: %s" % (b.get("category"), b.get("path"), b.get("reason")))
+              lines.append("")
+              lines.append("### 补丁风险")
+              if r.get("patches"):
+                  for pt in r["patches"]:
+                      lines.append("- 已重新生成候选补丁: `%s` v%s" % (pt.get("target"), pt.get("version")))
+              patch_blockers = [b for b in r.get("blockers", []) if "patch" in str(b.get("category", ""))]
+              if patch_blockers:
+                  for b in patch_blockers:
+                      lines.append("- [%s] `%s`: %s" % (b.get("category"), b.get("path"), b.get("reason")))
+              if not r.get("patches") and not patch_blockers:
+                  lines.append("- 未触及任何受管理补丁目标。")
+          else:
+              lines.append("- 无法分类上游最新版本；请人工查看报告。")
+          print("\n".join(lines))
+          PY

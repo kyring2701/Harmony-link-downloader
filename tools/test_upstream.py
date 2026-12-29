@@ -25,7 +25,6 @@ import python_pack  # noqa: E402
 import upstream  # noqa: E402
 
 ROOT = HERE.parent
-UPSTREAM_BASE = "a5bdd54ce74774f7bcad5afd86db3117f0cf4d49"
 GIT_ENV = dict(os.environ, GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="t@example.com",
                GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="t@example.com")
 
@@ -45,10 +44,21 @@ class UpstreamTest(unittest.TestCase):
         base = Path(cls._tmp.name)
         cls.template_upstream = base / "upstream"
         cls.template_upstream.mkdir()
+        lock = upstream.load_lock(ROOT)
+        cls.locked_commit = lock["upstream"]["verified_commit"]
+        test_repo = os.environ.get("UPSTREAM_TEST_REPO") or None
+        try:
+            cls.upstream_commit, cls.upstream_git_repo = upstream.ensure_commit(
+                ROOT, cls.locked_commit, test_repo)
+        except Exception as exc:
+            raise RuntimeError(
+                "upstream fixture commit %s unavailable offline/in cache: %s; "
+                "set UPSTREAM_TEST_REPO to a prepared git repo or allow one fetch" % (
+                    cls.locked_commit[:12], exc))
         archive = base / "base.tar"
         with open(archive, "wb") as fh:
-            p = subprocess.run(["git", "-C", str(ROOT), "archive", UPSTREAM_BASE],
-                               stdout=fh, stderr=subprocess.PIPE)
+            p = subprocess.run(["git", "-C", str(cls.upstream_git_repo), "archive",
+                                cls.upstream_commit], stdout=fh, stderr=subprocess.PIPE)
         if p.returncode != 0:
             raise RuntimeError("cannot archive verified upstream commit: " +
                                p.stderr.decode("utf-8", "replace"))
@@ -119,6 +129,8 @@ class UpstreamTest(unittest.TestCase):
         return upstream.check_report(self.root, str(self.upstream_repo), verify=verify)
 
     def sync(self, commit=None, dry_run=False, repo=None):
+        if commit is None and not dry_run:
+            commit = git(self.upstream_repo, "rev-parse", "HEAD")
         return upstream.sync(self.root, str(repo or self.upstream_repo), commit, dry_run)
 
     def add_unmanaged(self, name, payload):
@@ -349,7 +361,8 @@ class UpstreamTest(unittest.TestCase):
         self.lock_path.write_bytes((self.template_ws / upstream.LOCK_REL).read_bytes())
         gradle = self.root / "android/app/build.gradle.kts"
         original = gradle.read_text(encoding="utf-8")
-        gradle.write_text(original.replace('val ytDlpVersion = "2026.12.12"',
+        current_ver = self.lock["python"]["dependencies"]["yt-dlp"]
+        gradle.write_text(original.replace('val ytDlpVersion = "%s"' % current_ver,
                                            'val ytDlpVersion = "2099.12.31"', 1), encoding="utf-8")
         with self.assertRaises(python_pack.PackError):
             python_pack.pack(self.root)
@@ -524,17 +537,19 @@ class UpstreamTest(unittest.TestCase):
         watched = rels + [upstream.LOCK_REL] + [
             p.relative_to(self.root).as_posix() for p in self.patches_dir.glob("*.patch")]
         before = {rel: (self.root / rel).read_bytes() for rel in watched}
-        original_atomic = upstream.atomic_write
+        original_atomic = python_pack.atomic_write
+        state = {"failed": False}
 
         def flaky(path, data):
-            if Path(path).name == upstream.LOCK_REL:
+            if Path(path).name == upstream.LOCK_REL and not state["failed"]:
+                state["failed"] = True
                 raise OSError("simulated crash before lock commit")
             return original_atomic(path, data)
-        upstream.atomic_write = flaky
+        python_pack.atomic_write = flaky
         try:
             res = self.sync(c)
         finally:
-            upstream.atomic_write = original_atomic
+            python_pack.atomic_write = original_atomic
         self.assertFalse(res["ok"])
         self.assertTrue(res["errors"])
         for rel, content in before.items():
@@ -587,6 +602,206 @@ class UpstreamTest(unittest.TestCase):
         self.assertFalse(python_pack.verify_hap(ws, hap)["ok"])
         rep = self.check(verify=True)
         self.assertTrue(rep["ok"], rep["errors"])
+
+    # 21 -----------------------------------------------------------------
+    def test_21_latest_detection_and_network_failure(self):
+        before_lock = self.lock_bytes()
+        zip_path = self.root / python_pack.ZIP_REL
+        zip_before = zip_path.read_bytes()
+        st0 = upstream.status(self.root, str(self.upstream_repo))
+        self.assertTrue(st0["ok"] and st0["up_to_date"], st0)
+        self.assertEqual(st0["latest_commit"], self.lock["upstream"]["verified_commit"])
+        self.assertEqual(self.lock_bytes(), before_lock)
+        self.assertEqual(zip_path.read_bytes(), zip_before)
+        self.assertFalse(python_pack.pack(self.root)["changed"])
+        # new upstream commit
+        rel = "app/config.py"
+        c = self.commit(lambda repo: self.prepend(rel, "# latest detection\n"))
+        st = upstream.status(self.root, str(self.upstream_repo))
+        self.assertTrue(st["update_available"], st)
+        self.assertEqual(st["latest_commit"], c)
+        self.assertEqual(st["categories"].get("shared_python"), 1)
+        self.assertEqual(self.lock_bytes(), before_lock)
+        # dry-run without --commit resolves latest main, not lock
+        dry = upstream.sync(self.root, str(self.upstream_repo), None, True)
+        self.assertTrue(dry["ok"], dry)
+        self.assertEqual(dry["target_commit"], c)
+        self.assertTrue(dry["actions"])
+        self.assertEqual((self.root / rel).read_text(encoding="utf-8"),
+                         (self.template_ws / rel).read_text(encoding="utf-8"))
+        # write without explicit SHA is rejected
+        bad = upstream.sync(self.root, str(self.upstream_repo), None, False)
+        self.assertFalse(bad["ok"])
+        self.assertEqual(bad["blockers"][0]["category"], "target_commit")
+        self.assertEqual(self.lock_bytes(), before_lock)
+        # network/remote failure must never report up to date
+        missing = str(Path(self._ctx.name) / "no-such-remote.git")
+        failed = upstream.status(self.root, missing)
+        self.assertFalse(failed["ok"])
+        self.assertFalse(failed["up_to_date"])
+        self.assertIsNone(failed["latest_commit"])
+        self.assertIn("NOT up to date", failed["message"])
+        dry_fail = upstream.sync(self.root, missing, None, True)
+        self.assertFalse(dry_fail["ok"])
+        self.assertIsNone(dry_fail["target_commit"])
+        self.assertIn("resolve latest", dry_fail["message"])
+
+    # 22 -----------------------------------------------------------------
+    def test_22_local_delete_staged_and_patch_protection(self):
+        rel = "app/config.py"
+        c = self.commit(lambda repo: self.prepend(rel, "# delete protection\n"))
+        # locally deleted baseline file must NOT be recreated
+        (self.root / rel).unlink()
+        dry = self.sync(c, dry_run=True)
+        self.assertFalse(dry["ok"])
+        self.assertIn("local_modification", [b["category"] for b in dry["blockers"]])
+        real = self.sync(c)
+        self.assertFalse(real["ok"])
+        self.assertFalse((self.root / rel).exists())
+        # restore baseline and test staged change protection in a git worktree
+        (self.root / rel).write_bytes((self.template_ws / rel).read_bytes())
+        git(self.root, "init", "-q")
+        git(self.root, "config", "user.name", "Test")
+        git(self.root, "config", "user.email", "t@example.com")
+        for tracked in ("app", "android", "pan", "python", "patches", upstream.LOCK_REL):
+            git(self.root, "add", tracked)
+        git(self.root, "commit", "-q", "-m", "baseline")
+        staged = "app/fsutil.py"
+        original = (self.root / staged).read_bytes()
+        (self.root / staged).write_bytes(original + b"# staged user change\n")
+        git(self.root, "add", staged)
+        c2 = self.commit(lambda repo: self.prepend(staged, "# upstream staged conflict\n"))
+        staged_res = self.sync(c2)
+        self.assertFalse(staged_res["ok"])
+        self.assertTrue(any(b["category"] == "local_modification" and b["path"] == staged
+                            for b in staged_res["blockers"]), staged_res["blockers"])
+        self.assertTrue((self.root / staged).read_bytes().endswith(b"# staged user change\n"))
+        # unrelated user modification does not block
+        (self.root / "app").joinpath("unrelated_user_notes.txt").write_text("user", encoding="utf-8")
+        git(self.root, "reset", "-q", "HEAD", "--", staged)
+        (self.root / staged).write_bytes(original)
+        git(self.root, "checkout", "--", staged)
+        c3 = self.commit(lambda repo: self.prepend(rel, "# unrelated user file allowed\n"))
+        ok_res = self.sync(c3)
+        self.assertTrue(ok_res["ok"], ok_res)
+        self.assertTrue((self.root / "app/unrelated_user_notes.txt").is_file())
+        # modified patch file protection (even when patch target not touched)
+        patch_file = self.root / "patches/0001-fastdl-ohos-speed-limit.patch"
+        patch_file.write_bytes(patch_file.read_bytes() + b"# local patch edit\n")
+        c4 = self.commit(lambda repo: self.prepend(rel, "# patch file protection\n"))
+        pres = self.sync(c4)
+        self.assertFalse(pres["ok"])
+        self.assertTrue(any(b["category"] == "local_modification" and
+                            b["path"].startswith("patches/") for b in pres["blockers"]))
+        # untracked new-file conflict blocks
+        patch_file.write_bytes((self.template_ws / "patches/0001-fastdl-ohos-speed-limit.patch").read_bytes())
+        newrel = "app/new_upstream_only.py"
+        untracked = self.root / newrel
+        untracked.write_text("# user untracked content\n", encoding="utf-8")
+
+        def add_new(repo):
+            (repo / newrel).write_text("# upstream new file\n", encoding="utf-8")
+        c5 = self.commit(add_new)
+        ures = self.sync(c5)
+        self.assertFalse(ures["ok"])
+        self.assertEqual(untracked.read_text(encoding="utf-8"), "# user untracked content\n")
+
+    # 23 -----------------------------------------------------------------
+    def test_23_shared_preflight_dry_run_and_write(self):
+        rel = "app/config.py"
+        c = self.commit(lambda repo: self.prepend(rel, "def broken(:\n"))
+        dry = self.sync(c, dry_run=True)
+        real = self.sync(c)
+        self.assertFalse(dry["ok"])
+        self.assertFalse(real["ok"])
+        dcat = [(b["category"], b["path"]) for b in dry["blockers"]]
+        rcat = [(b["category"], b["path"]) for b in real["blockers"]]
+        self.assertIn(("syntax", rel), dcat)
+        self.assertEqual(dcat, rcat)
+        self.assertEqual(self.lock_bytes(), (self.template_ws / upstream.LOCK_REL).read_bytes())
+        self.assertEqual((self.root / rel).read_bytes(), (self.template_ws / rel).read_bytes())
+
+    # 24 -----------------------------------------------------------------
+    def test_24_rollback_failure_and_interrupted_recovery(self):
+        rels = ["app/config.py", "app/fsutil.py"]
+        c = self.commit(lambda repo: [self.prepend(r, "# rollback failure\n") for r in rels])
+        before = {r: (self.root / r).read_bytes() for r in rels}
+        original_atomic = python_pack.atomic_write
+        state = {"lock_failed": False}
+
+        def failing(path, data):
+            p = Path(path)
+            if p.name == upstream.LOCK_REL and not state["lock_failed"]:
+                state["lock_failed"] = True
+                raise OSError("lock write failed")
+            if state["lock_failed"] and p.name == "config.py":
+                raise OSError("restore config.py failed")
+            return original_atomic(path, data)
+        python_pack.atomic_write = failing
+        try:
+            res = self.sync(c)
+        finally:
+            python_pack.atomic_write = original_atomic
+        self.assertFalse(res["ok"])
+        self.assertTrue(any("rollback incomplete" in e for e in res["errors"]), res["errors"])
+        self.assertNotIn("restored and verified", res["message"])
+        # fsutil was restored/verified; config.py could not be restored and keeps applied bytes
+        self.assertEqual((self.root / rels[1]).read_bytes(), before[rels[1]])
+        self.assertIn(b"# rollback failure", (self.root / rels[0]).read_bytes())
+        # reset workspace and simulate an interrupted transaction journal
+        (self.root / rels[0]).write_bytes(before[rels[0]])
+        txn_root = self.root / upstream.TXN_ROOT_REL
+        if txn_root.exists():
+            shutil.rmtree(txn_root)
+        tdir = txn_root / "interrupted"
+        (tdir / "backup").mkdir(parents=True)
+        old = before[rels[0]]
+        new = b"# partially applied before crash\n"
+        (tdir / "backup" / "0000.bin").write_bytes(old)
+        journal = {"id": "interrupted", "state": "applying", "entries": [{
+            "path": rels[0], "existed": True, "old_sha256": upstream.sha256_bytes(old),
+            "new_sha256": upstream.sha256_bytes(new), "mode": 0o644, "backup": "0000.bin"}]}
+        (tdir / "journal.json").write_text(json.dumps(journal), encoding="utf-8")
+        (self.root / rels[0]).write_bytes(new)
+        rec = upstream.recover_transactions(self.root)
+        self.assertEqual(len(rec["recovered"]), 1, rec)
+        self.assertFalse(tdir.exists())
+        self.assertEqual((self.root / rels[0]).read_bytes(), old)
+        # later user edit after interrupted transaction must not be overwritten
+        (tdir / "backup").mkdir(parents=True)
+        (tdir / "backup" / "0000.bin").write_bytes(old)
+        (tdir / "journal.json").write_text(json.dumps(journal), encoding="utf-8")
+        later = b"# user later edit must survive\n"
+        (self.root / rels[0]).write_bytes(later)
+        rec2 = upstream.recover_transactions(self.root)
+        self.assertTrue(rec2["conflicts"], rec2)
+        self.assertEqual((self.root / rels[0]).read_bytes(), later)
+        blocked = self.sync(c)
+        self.assertFalse(blocked["ok"])
+        self.assertEqual(blocked["blockers"][0]["category"], "interrupted_transaction")
+        self.assertEqual((self.root / rels[0]).read_bytes(), later)
+
+    # 25 -----------------------------------------------------------------
+    def test_25_python_dependency_consistency(self):
+        gradle = self.root / python_pack.GRADLE_REL
+        original = gradle.read_text(encoding="utf-8")
+        for pkg in ("requests", "segno", "mutagen"):
+            self.assertIn(pkg + "==", original)
+            self.assertIn(pkg, self.lock["python"]["dependencies"])
+        gradle.write_text(original.replace("requests==2.34.2", "requests==9.9.9"), encoding="utf-8")
+        before = self.lock_bytes()
+        chk = self.check()
+        self.assertFalse(chk["ok"])
+        self.assertTrue(any("Python dependency version mismatch" in e for e in chk["errors"]), chk["errors"])
+        c = self.commit(lambda repo: self.prepend("app/config.py", "# deps preflight\n"))
+        dry = self.sync(c, dry_run=True)
+        real = self.sync(c)
+        self.assertFalse(dry["ok"])
+        self.assertFalse(real["ok"])
+        self.assertIn("python_dependencies", [b["category"] for b in dry["blockers"]])
+        self.assertEqual([b["category"] for b in dry["blockers"]],
+                         [b["category"] for b in real["blockers"]])
+        self.assertEqual(self.lock_bytes(), before)
 
 
 if __name__ == "__main__":

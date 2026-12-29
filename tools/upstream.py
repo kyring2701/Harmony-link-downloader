@@ -3,7 +3,8 @@
 
 Commands:
   check                       verify lock/patch/local managed-source state
-  sync --dry-run             classify and plan an upstream commit without writes
+  status                      fetch latest upstream main SHA and classify (read-only)
+  sync --dry-run [--commit]  plan update (no commit => latest upstream main), no writes
   sync --commit <SHA>        safely apply allowed managed-source changes
   verify [--hap PATH]        full check + python zip/rev/HAP verification
   lock --commit <SHA>        regenerate the machine-readable upstream lock
@@ -14,10 +15,13 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import uuid
 from pathlib import Path, PurePosixPath
 import fnmatch
 
@@ -412,7 +416,7 @@ def check_report(root: Path, repo_arg=None, verify=False, hap=None):
     try:
         gradle = python_pack.parse_gradle(root)
         deps = lock.get("python", {}).get("dependencies", {})
-        expected_deps = {"yt-dlp": gradle["ytDlpVersion"], "yt-dlp-ejs": gradle["ytDlpEjsVersion"]}
+        expected_deps = gradle["installDependencies"]
         if deps != expected_deps:
             errors.append("Python dependency version mismatch: gradle=%s lock=%s" % (expected_deps, deps))
         baseline, shared = build_baseline_hashes(repo, tree, gradle["patterns"])
@@ -493,7 +497,308 @@ def _write_report(root: Path, name: str, report, report_path=None):
     return path
 
 
-def sync(root: Path, repo_arg=None, commit=None, dry_run=False, report_path=None):
+TXN_ROOT_REL = ".build/transactions"
+
+
+def resolve_latest_main(root: Path, repo_arg=None):
+    """Resolve the latest upstream main SHA explicitly; never falls back to lock."""
+    if repo_arg:
+        cand = Path(repo_arg)
+        if cand.exists():
+            rp = cand if cand.is_dir() else cand.parent
+            for ref in ("refs/heads/main", "refs/heads/master", "HEAD"):
+                r = subprocess.run(["git", "-C", str(rp), "rev-parse", "--verify", ref + "^{commit}"],
+                                   capture_output=True, text=True)
+                if r.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", r.stdout.strip()):
+                    return r.stdout.strip()
+            raise UpstreamError("cannot resolve main/HEAD in local upstream repo: %s" % repo_arg)
+    url = repo_arg or REPO_URL
+    env = dict(os.environ)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    try:
+        r = subprocess.run(["git", "ls-remote", url, "refs/heads/main"],
+                           capture_output=True, text=True, env=env, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise UpstreamError("failed to query upstream latest main (%s): %s" % (url, exc))
+    if r.returncode != 0:
+        raise UpstreamError("failed to query upstream latest main (%s): %s" % (
+            url, (r.stderr or r.stdout).strip() or "git ls-remote failed"))
+    parts = r.stdout.strip().split()
+    if len(parts) < 1 or not re.fullmatch(r"[0-9a-f]{40}", parts[0]):
+        raise UpstreamError("upstream repository has no refs/heads/main: %s" % url)
+    return parts[0]
+
+
+def _git_dirty_paths(root: Path):
+    """Return {rel: XY} for changed/staged/deleted/renamed/untracked paths if root is a git worktree."""
+    if not (root / ".git").exists():
+        return {}
+    env = dict(os.environ)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    try:
+        r = subprocess.run(["git", "-C", str(root), "status", "--porcelain=v1", "-z",
+                            "--untracked-files=all"], capture_output=True, env=env)
+    except OSError:
+        return {}
+    if r.returncode != 0:
+        return {}
+    tokens = r.stdout.split(b"\0")
+    dirty = {}
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if not tok:
+            i += 1
+            continue
+        line = tok.decode("utf-8", "replace")
+        if len(line) < 4:
+            i += 1
+            continue
+        xy, path = line[:2], line[3:]
+        dirty[path] = xy
+        if xy[0] in "RC" or xy[1] in "RC":
+            i += 1
+            if i < len(tokens) and tokens[i]:
+                dirty[tokens[i].decode("utf-8", "replace")] = xy
+        i += 1
+    return dirty
+
+
+def _path_problem(root: Path, rel: str):
+    if not rel or not isinstance(rel, str):
+        return "empty path"
+    if rel.startswith("/") or "\\" in rel:
+        return "unsafe path: %s" % rel
+    parts = PurePosixPath(rel).parts
+    if not parts or any(p in ("..", "", ".") for p in parts):
+        return "path traversal/unsafe path: %s" % rel
+    if parts[0] in (".git", ".build"):
+        return "protected path: %s" % rel
+    cur = root
+    for part in parts[:-1]:
+        cur = cur / part
+        if cur.is_symlink():
+            return "symlink parent: %s" % rel
+    p = root / rel
+    if p.is_symlink():
+        return "symlink destination: %s" % rel
+    if p.exists() and not p.is_file():
+        return "type conflict (not a regular file): %s" % rel
+    return None
+
+
+def _txn_dir(root: Path):
+    return root / TXN_ROOT_REL
+
+
+def _sha_or_none(data):
+    return sha256_bytes(data) if data is not None else None
+
+
+def _restore_entry(root: Path, tdir: Path, entry):
+    """Restore one backed-up entry and verify content and mode. Returns list of errors."""
+    errors = []
+    rel = entry.get("path", "")
+    problem = _path_problem(root, rel)
+    if problem:
+        return ["rollback blocked (%s): %s" % (problem, rel)]
+    p = root / rel
+    old_bytes = None
+    if entry.get("existed"):
+        bname = Path(entry.get("backup", "")).name
+        bpath = tdir / "backup" / bname
+        if not bname or not bpath.is_file():
+            return ["rollback backup missing: %s" % rel]
+        old_bytes = bpath.read_bytes()
+        if sha256_bytes(old_bytes) != entry.get("old_sha256"):
+            return ["rollback backup checksum mismatch: %s" % rel]
+    try:
+        if old_bytes is None:
+            if p.exists():
+                p.unlink()
+        else:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            python_pack.atomic_write(p, old_bytes)
+            if entry.get("mode") is not None:
+                os.chmod(p, int(entry["mode"]))
+    except OSError as exc:
+        return ["rollback write failed %s: %s" % (rel, exc)]
+    if old_bytes is None:
+        if p.exists():
+            errors.append("rollback verification failed (still exists): %s" % rel)
+    else:
+        try:
+            if not p.is_file() or p.read_bytes() != old_bytes:
+                errors.append("rollback verification failed (content): %s" % rel)
+            elif entry.get("mode") is not None and (os.stat(p).st_mode & 0o777) != int(entry["mode"]):
+                errors.append("rollback verification failed (mode): %s" % rel)
+        except OSError as exc:
+            errors.append("rollback verification failed %s: %s" % (rel, exc))
+    return errors
+
+
+def recover_transactions(root: Path):
+    """Rollback interrupted (non-committed) transactions without overwriting later user changes."""
+    out = {"recovered": [], "removed": [], "conflicts": [], "errors": []}
+    troot = _txn_dir(root)
+    if not troot.is_dir():
+        return out
+    for tdir in sorted(troot.iterdir()):
+        if not tdir.is_dir():
+            continue
+        jpath = tdir / "journal.json"
+        if not jpath.is_file():
+            out["errors"].append("transaction directory without journal: %s" % tdir.name)
+            continue
+        try:
+            journal = json.loads(jpath.read_text(encoding="utf-8"))
+        except Exception as exc:
+            out["errors"].append("unreadable transaction journal %s: %s" % (tdir.name, exc))
+            continue
+        tid = journal.get("id", tdir.name)
+        if journal.get("state") == "committed":
+            shutil.rmtree(tdir, ignore_errors=True)
+            out["removed"].append(tid)
+            continue
+        entries = journal.get("entries", [])
+        pending = []
+        conflict = False
+        for entry in entries:
+            rel = entry.get("path", "")
+            problem = _path_problem(root, rel)
+            if problem:
+                out["conflicts"].append({"transaction": tid, "path": rel, "reason": problem})
+                conflict = True
+                continue
+            p = root / rel
+            cur = sha256_bytes(p.read_bytes()) if p.is_file() else None
+            if cur == entry.get("new_sha256"):
+                pending.append(entry)
+            elif cur == entry.get("old_sha256"):
+                continue
+            else:
+                out["conflicts"].append({
+                    "transaction": tid, "path": rel,
+                    "reason": "file changed after interrupted transaction; refusing to overwrite later user change"})
+                conflict = True
+        if conflict:
+            continue
+        errs = []
+        for entry in pending:
+            errs.extend(_restore_entry(root, tdir, entry))
+        if errs:
+            out["errors"].extend(errs)
+            continue
+        shutil.rmtree(tdir, ignore_errors=True)
+        out["recovered"].append(tid)
+    return out
+
+
+def apply_transaction(root: Path, writes):
+    """Back up touched files, apply writes atomically, verify, or rollback and verify."""
+    txn_id = time.strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:8]
+    tdir = _txn_dir(root) / txn_id
+    backup_dir = tdir / "backup"
+    backup_dir.mkdir(parents=True, exist_ok=False)
+    entries = []
+    for idx, (rel, data) in enumerate(writes):
+        problem = _path_problem(root, rel)
+        if problem:
+            shutil.rmtree(tdir, ignore_errors=True)
+            raise UpstreamError("refusing unsafe transaction path: %s" % problem)
+        p = root / rel
+        old = p.read_bytes() if p.is_file() else None
+        mode = (os.stat(p).st_mode & 0o777) if old is not None else None
+        backup_name = "%04d.bin" % idx
+        if old is not None:
+            (backup_dir / backup_name).write_bytes(old)
+            os.chmod(backup_dir / backup_name, 0o600)
+        entries.append({
+            "path": rel,
+            "existed": old is not None,
+            "old_sha256": _sha_or_none(old),
+            "new_sha256": _sha_or_none(data),
+            "mode": mode,
+            "backup": backup_name,
+        })
+    journal = {"id": txn_id, "state": "applying", "created_at": time.time(), "entries": entries}
+    jpath = tdir / "journal.json"
+    python_pack.atomic_write(jpath, (json.dumps(journal, indent=2, sort_keys=True) + "\n").encode())
+    try:
+        for rel, data in writes:
+            p = root / rel
+            if data is None:
+                if p.exists():
+                    p.unlink()
+            else:
+                p.parent.mkdir(parents=True, exist_ok=True)
+                python_pack.atomic_write(p, data)
+        for entry in entries:
+            p = root / entry["path"]
+            new_sha = entry["new_sha256"]
+            if new_sha is None:
+                if p.exists():
+                    raise UpstreamError("delete verification failed (still exists): %s" % entry["path"])
+            elif not p.is_file() or sha256_bytes(p.read_bytes()) != new_sha:
+                raise UpstreamError("applied file verification failed: %s" % entry["path"])
+    except BaseException as exc:
+        errs = []
+        for entry in entries:
+            if entry["existed"] or (root / entry["path"]).exists():
+                errs.extend(_restore_entry(root, tdir, entry))
+        if errs:
+            raise UpstreamError("apply failed AND rollback incomplete (%s): %s" % ("; ".join(errs), exc)) from exc
+        shutil.rmtree(tdir, ignore_errors=True)
+        raise UpstreamError("apply failed; workspace restored and verified: %s" % exc) from exc
+    journal["state"] = "committed"
+    python_pack.atomic_write(jpath, (json.dumps(journal, indent=2, sort_keys=True) + "\n").encode())
+    shutil.rmtree(tdir, ignore_errors=True)
+    return txn_id
+
+
+def status(root: Path, repo_arg=None, report_path=None):
+    """Read-only latest-main check + classification/dry-run summary (no workspace writes)."""
+    report = {
+        "ok": False, "command": "status", "old_commit": None, "latest_commit": None,
+        "up_to_date": False, "update_available": False, "changed": [], "categories": {},
+        "blockers": [], "errors": [], "patches": [], "actions": [], "message": "",
+    }
+    try:
+        lock = load_lock(root)
+        report["old_commit"] = lock.get("upstream", {}).get("verified_commit")
+    except Exception as exc:
+        report["errors"].append(str(exc))
+        report["message"] = "failed: %s" % exc
+        _write_report(root, "upstream-status.json", report, report_path)
+        return report
+    try:
+        latest = resolve_latest_main(root, repo_arg)
+    except Exception as exc:
+        report["errors"].append(str(exc))
+        report["message"] = "network/remote failure: latest upstream main unavailable (NOT up to date)"
+        _write_report(root, "upstream-status.json", report, report_path)
+        return report
+    report["latest_commit"] = latest
+    if latest == report["old_commit"]:
+        report["ok"] = True
+        report["up_to_date"] = True
+        report["message"] = "up to date with locked upstream commit"
+        _write_report(root, "upstream-status.json", report, report_path)
+        return report
+    plan = sync(root, repo_arg=repo_arg, commit=latest, dry_run=True,
+                report_path=str(root / ".build" / "reports" / "upstream-status-plan.json"), recover=False)
+    report["update_available"] = bool(plan.get("target_commit") and plan.get("target_commit") != report["old_commit"])
+    for key in ("changed", "categories", "blockers", "errors", "patches", "actions", "skipped"):
+        report[key] = plan.get(key, [])
+    report["ok"] = bool(plan.get("ok"))
+    report["message"] = ("update available: %d changed path(s), %d blocker(s)" % (
+        len(report["changed"]), len(report["blockers"])) if report["update_available"] else
+        plan.get("message", "unable to classify latest upstream commit"))
+    _write_report(root, "upstream-status.json", report, report_path)
+    return report
+
+
+def sync(root: Path, repo_arg=None, commit=None, dry_run=False, report_path=None, recover=True):
     report = {
         "ok": False,
         "dry_run": bool(dry_run),
@@ -511,11 +816,45 @@ def sync(root: Path, repo_arg=None, commit=None, dry_run=False, report_path=None
         lock = load_lock(root)
         old_commit = lock.get("upstream", {}).get("verified_commit")
         report["old_commit"] = old_commit
-        target_ref = commit or old_commit
+        if recover:
+            rec = recover_transactions(root)
+            report["recovery"] = rec
+            for conflict in rec.get("conflicts", []):
+                report["blockers"].append({
+                    "category": "interrupted_transaction", "path": conflict.get("path", ""),
+                    "reason": "interrupted transaction %s cannot roll back safely: %s" % (
+                        conflict.get("transaction", "?"), conflict.get("reason", ""))})
+            for err in rec.get("errors", []):
+                report["blockers"].append({
+                    "category": "interrupted_transaction", "path": "",
+                    "reason": "interrupted transaction recovery error: %s" % err})
+            if report["blockers"]:
+                report["message"] = "aborted: interrupted transaction requires manual recovery"
+                _write_report(root, "upstream-sync.json", report, report_path)
+                return report
+        if commit:
+            target_ref = commit
+        elif dry_run:
+            try:
+                target_ref = resolve_latest_main(root, repo_arg)
+                report["resolved_latest"] = target_ref
+            except Exception as exc:
+                report["errors"].append(str(exc))
+                report["message"] = "failed to resolve latest upstream main: %s" % exc
+                _write_report(root, "upstream-sync.json", report, report_path)
+                return report
+        else:
+            report["blockers"].append({
+                "category": "target_commit", "path": LOCK_REL,
+                "reason": "write sync requires explicit --commit SHA (refusing implicit target)"})
+            report["message"] = "aborted: explicit --commit SHA required for write sync"
+            _write_report(root, "upstream-sync.json", report, report_path)
+            return report
         new_commit, repo = ensure_commit(root, target_ref, repo_arg)
         report["target_commit"] = new_commit
         if new_commit == old_commit:
             report["ok"] = True
+            report["up_to_date"] = True
             report["message"] = "already at locked upstream commit"
             _write_report(root, "upstream-sync.json", report, report_path)
             return report
@@ -531,6 +870,18 @@ def sync(root: Path, repo_arg=None, commit=None, dry_run=False, report_path=None
         gradle = python_pack.parse_gradle(root)
         patterns = gradle["patterns"]
         target_patches = {p.get("target") for p in lock.get("patches", [])}
+        dirty_git = _git_dirty_paths(root)
+        report["git_dirty_protection"] = sorted(dirty_git)
+        if LOCK_REL in dirty_git:
+            report["blockers"].append({
+                "category": "local_modification", "path": LOCK_REL,
+                "reason": "lock file has staged/uncommitted git changes (%s)" % dirty_git[LOCK_REL]})
+        for pe in lock.get("patches", []):
+            prel = pe.get("path", "")
+            if prel in dirty_git:
+                report["blockers"].append({
+                    "category": "local_modification", "path": prel,
+                    "reason": "patch file has staged/uncommitted git changes (%s)" % dirty_git[prel]})
         try:
             shared_old, _explicit_old = shared_files_at(repo, tree_old, patterns)
             shared_target, explicit_target = shared_files_at(repo, tree_new, patterns)
@@ -547,8 +898,7 @@ def sync(root: Path, repo_arg=None, commit=None, dry_run=False, report_path=None
         if target_gradle_bytes is not None:
             try:
                 target_gradle = python_pack.parse_gradle_text(target_gradle_bytes.decode("utf-8"))
-                target_deps = {"yt-dlp": target_gradle["ytDlpVersion"],
-                               "yt-dlp-ejs": target_gradle["ytDlpEjsVersion"]}
+                target_deps = target_gradle["installDependencies"]
                 if target_deps != lock.get("python", {}).get("dependencies", {}):
                     report["blockers"].append({
                         "category": "python_dependencies", "path": "android/app/build.gradle.kts",
@@ -604,32 +954,55 @@ def sync(root: Path, repo_arg=None, commit=None, dry_run=False, report_path=None
                             "reason": "upstream removed Gradle-declared required shared file"})
                         continue
                 baseline_hash = lock.get("upstream", {}).get("baseline_hashes", {}).get(path)
+                problem = _path_problem(root, path)
                 ws_path = root / path
-                ws_exists = ws_path.is_file()
+                ws_exists = ws_path.is_file() and not ws_path.is_symlink()
                 ws_bytes = ws_path.read_bytes() if ws_exists else None
                 target_bytes = read_tree_file(repo, tree_new, path) if target_entry else None
                 target_valid = target_entry is not None and not target_entry["symlink"]
-                # Local user modification protection.
-                if ws_exists:
-                    if baseline_hash is None:
-                        if target_bytes is not None and ws_bytes == target_bytes:
+                if problem:
+                    report["blockers"].append({
+                        "category": "path_conflict" if "type conflict" in problem or "symlink" in problem
+                        else "local_modification", "path": path, "status": op, "reason": problem})
+                    continue
+                if path in dirty_git:
+                    report["blockers"].append({
+                        "category": "local_modification", "path": path, "status": op,
+                        "reason": "managed path has staged/uncommitted/deleted/renamed/untracked git change (%s)"
+                                  % dirty_git[path]})
+                    continue
+                # Unified local modification protection (including locally deleted baseline files).
+                if baseline_hash is not None:
+                    if ws_exists:
+                        if sha256_bytes(ws_bytes) != baseline_hash:
+                            if target_bytes is not None and ws_bytes == target_bytes:
+                                continue
+                            report["blockers"].append({
+                                "category": "local_modification", "path": path, "status": op,
+                                "reason": "workspace file has unexpected local modifications"})
                             continue
+                    elif target_bytes is not None:
                         report["blockers"].append({
                             "category": "local_modification", "path": path, "status": op,
-                            "reason": "workspace file would be overwritten but is not at locked baseline"})
+                            "reason": "workspace file was locally deleted (refusing to recreate it)"})
                         continue
-                    if sha256_bytes(ws_bytes) != baseline_hash:
-                        if target_bytes is not None and ws_bytes == target_bytes:
-                            continue
-                        report["blockers"].append({
-                            "category": "local_modification", "path": path, "status": op,
-                            "reason": "workspace file has unexpected local modifications"})
+                elif ws_exists:
+                    if target_bytes is not None and ws_bytes == target_bytes:
                         continue
+                    report["blockers"].append({
+                        "category": "local_modification", "path": path, "status": op,
+                        "reason": "untracked/extra workspace file would be overwritten or deleted"})
+                    continue
                 if target_bytes is None:
                     # Allowed deletion of a baseline file (workspace content checked above).
                     if ws_exists:
                         mutations[path] = None
                         report["actions"].append({"action": "delete", "path": path, "category": cat})
+                    continue
+                if not target_valid:
+                    report["blockers"].append({
+                        "category": "path_conflict", "path": path, "status": op,
+                        "reason": "upstream target is a symlink or unsupported object"})
                     continue
                 if ws_bytes != target_bytes:
                     mutations[path] = target_bytes
@@ -641,8 +1014,25 @@ def sync(root: Path, repo_arg=None, commit=None, dry_run=False, report_path=None
         patch_mutations = {}
         for pe in lock.get("patches", []):
             rel = pe.get("target")
-            rel_path = root / pe.get("path", "")
+            prel = pe.get("path", "")
+            rel_path = root / prel
             pbytes = rel_path.read_bytes() if rel_path.is_file() else b""
+            pproblem = _path_problem(root, prel)
+            if pproblem or not rel_path.is_file():
+                report["blockers"].append({
+                    "category": "local_modification", "path": prel,
+                    "reason": "patch file missing or unsafe: %s" % (pproblem or "missing")})
+                continue
+            if sha256_bytes(pbytes) != pe.get("sha256"):
+                report["blockers"].append({
+                    "category": "local_modification", "path": prel,
+                    "reason": "patch file differs from locked sha256 (local modification protection)"})
+                continue
+            if rel in dirty_git:
+                report["blockers"].append({
+                    "category": "local_modification", "path": rel,
+                    "reason": "patched target has staged/uncommitted git changes (%s)" % dirty_git[rel]})
+                continue
             touched = any(c.get("old") == rel or c.get("new") == rel for c in changed)
             if not touched:
                 new_patches.append(dict(pe))
@@ -729,54 +1119,56 @@ def sync(root: Path, repo_arg=None, commit=None, dry_run=False, report_path=None
         new_lock["patches"] = new_patches
         lock_bytes = lock_json_bytes(new_lock)
         old_lock_bytes = (root / LOCK_REL).read_bytes()
+        # Shared preflight: identical for dry-run and write.
+        for rel, payload in mutations.items():
+            if payload is not None and rel.endswith(".py") and (
+                    rel.startswith("app/") or rel.startswith("android/app/src/main/python/")
+                    or rel.startswith("python/")):
+                try:
+                    python_pack.check_python_target(payload, rel)
+                except python_pack.PackError as exc:
+                    report["blockers"].append({
+                        "category": "syntax", "path": rel, "reason": str(exc)})
+        for rel in list(mutations) + list(patch_mutations) + [LOCK_REL]:
+            problem = _path_problem(root, rel)
+            if problem:
+                report["blockers"].append({"category": "path_conflict", "path": rel, "reason": problem})
+        try:
+            local_gradle = python_pack.parse_gradle(root)
+            if local_gradle["installDependencies"] != lock.get("python", {}).get("dependencies", {}):
+                report["blockers"].append({
+                    "category": "python_dependencies", "path": python_pack.GRADLE_REL,
+                    "reason": "local Gradle Python dependencies %s differ from lock %s" % (
+                        local_gradle["installDependencies"], lock.get("python", {}).get("dependencies", {}))})
+        except Exception as exc:
+            report["blockers"].append({
+                "category": "python_dependencies", "path": python_pack.GRADLE_REL,
+                "reason": "cannot validate Gradle Python dependencies: %s" % exc})
+        if report["blockers"]:
+            report["ok"] = False
+            report["message"] = "aborted: %d preflight blocker(s) (dry-run reports identical blockers); no files changed" % len(report["blockers"])
+            _write_report(root, "upstream-sync.json", report, report_path)
+            return report
         if not dry_run:
-            # Syntax check staged Python files before touching the workspace.
-            for rel, payload in mutations.items():
-                if payload is not None and rel.endswith(".py") and (
-                        rel.startswith("app/") or rel.startswith("android/app/src/main/python/")
-                        or rel.startswith("python/")):
-                    try:
-                        python_pack.check_python_target(payload, rel)
-                    except python_pack.PackError as exc:
-                        report["blockers"].append({
-                            "category": "syntax", "path": rel, "reason": str(exc)})
-            if report["blockers"]:
-                report["ok"] = False
-                report["message"] = "aborted: validated staged sources failed"
-                _write_report(root, "upstream-sync.json", report, report_path)
-                return report
-            backups = {}
-            ordered = sorted(mutations)
+            writes = [(rel, payload) for rel, payload in sorted(mutations.items()) if payload is not None]
+            writes = [(rel, payload) for rel, payload in writes]
+            deletes = [rel for rel, payload in sorted(mutations.items()) if payload is None]
+            # Pre-delete validation: deletions need an explicit journal entry too.
+            if deletes:
+                writes.extend((rel, None) for rel in deletes)
+            writes.extend((rel, payload) for rel, payload in sorted(patch_mutations.items()))
+            writes.append((LOCK_REL, lock_bytes))
+            # apply_transaction accepts only bytes; handle deletions via tombstones in journal.
             try:
-                for rel in ordered:
-                    p = root / rel
-                    backups[rel] = p.read_bytes() if p.is_file() else None
-                    payload = mutations[rel]
-                    if payload is None:
-                        if p.exists():
-                            p.unlink()
-                    else:
-                        atomic_write(p, payload)
-                for rel, payload in sorted(patch_mutations.items()):
-                    p = root / rel
-                    backups[rel] = p.read_bytes() if p.is_file() else None
-                    atomic_write(p, payload)
-                backups[LOCK_REL] = old_lock_bytes
-                atomic_write(root / LOCK_REL, lock_bytes)
-            except BaseException as exc:
-                for rel, old in backups.items():
-                    p = root / rel
-                    try:
-                        if old is None:
-                            if p.exists():
-                                p.unlink()
-                        else:
-                            _raw_atomic_write(p, old)
-                    except OSError:
-                        pass
+                txn_id = apply_transaction(root, writes)
+                report["transaction"] = txn_id
+            except Exception as exc:
                 report["ok"] = False
-                report["errors"].append("apply failed and workspace restored: %s" % exc)
-                report["message"] = "apply failed; restored previous workspace"
+                report["errors"].append(str(exc))
+                if "rollback incomplete" in str(exc):
+                    report["message"] = "apply failed AND rollback incomplete: %s" % exc
+                else:
+                    report["message"] = "apply failed; workspace restored and verified: %s" % exc
                 _write_report(root, "upstream-sync.json", report, report_path)
                 return report
         report["ok"] = True
@@ -873,10 +1265,7 @@ def cmd_lock(root: Path, repo_arg, commit, python_version=None,
         },
         "python": {
             "target": py_ver,
-            "dependencies": {
-                "yt-dlp": gradle["ytDlpVersion"],
-                "yt-dlp-ejs": gradle["ytDlpEjsVersion"],
-            },
+            "dependencies": gradle["installDependencies"],
             "gradle_source": python_pack.GRADLE_REL,
             "shared_root": "app/",
             "bridge_dir": "android/app/src/main/python/",
@@ -915,6 +1304,10 @@ def main(argv=None):
         p.add_argument("--report")
         if name == "verify":
             p.add_argument("--hap")
+    p_status = sub.add_parser("status")
+    p_status.add_argument("--upstream-repo")
+    p_status.add_argument("--report")
+    p_status.add_argument("--json", action="store_true")
     p_sync = sub.add_parser("sync")
     p_sync.add_argument("--dry-run", action="store_true")
     p_sync.add_argument("--commit")
@@ -944,6 +1337,28 @@ def main(argv=None):
             return 0
         print("FAIL: %s; report=%s" % (report["errors"][0] if report["errors"] else "failed", path))
         return 1
+    if args.cmd == "status":
+        report = status(root, args.upstream_repo, args.report)
+        path = Path(args.report) if args.report else root / ".build/reports/upstream-status.json"
+        if report.get("latest_commit") is None:
+            err = report["errors"][0] if report.get("errors") else "latest upstream main unavailable"
+            print("FAIL: %s; report=%s" % (err, path))
+            return 1
+        if args.json:
+            print(json.dumps(report, ensure_ascii=False, sort_keys=True))
+            return 0
+        if report.get("up_to_date"):
+            print("OK: up to date locked=%s latest=%s report=%s" % (
+                (report.get("old_commit") or "?")[:12], report["latest_commit"][:12], path))
+            return 0
+        print("UPDATE: locked=%s latest=%s changed=%d blockers=%d report=%s" % (
+            (report.get("old_commit") or "?")[:12], report["latest_commit"][:12],
+            len(report.get("changed", [])), len(report.get("blockers", [])), path))
+        for cat, n in sorted(report.get("categories", {}).items()):
+            print("  category %s=%d" % (cat, n))
+        for b in report.get("blockers", [])[:10]:
+            print("  blocker %s %s: %s" % (b.get("category"), b.get("path"), b.get("reason")))
+        return 0
     if args.cmd == "sync":
         report = sync(root, args.upstream_repo, args.commit, args.dry_run, args.report)
         path = Path(args.report) if args.report else root / ".build/reports/upstream-sync.json"

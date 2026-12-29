@@ -69,3 +69,10 @@
 - 暂停/恢复/重试：暂停调用 `cancel(mode=pause)`，继续调用 `startTask` 用同 key/outDir 续传；跨进程（重启后继续/重试或失败重试）向 `download` 传 `reparse_url=sourceUrl`、`tag`、`index`、同 `outDir`，bridge 重新解析并按 tag/index 选档；无源链接的记录不显示重试。
 - `DownloadStore.markInterrupted(message)` 保留 Queued 原顺序（启动后 `DownloadService.pumpQueue()` 自动恢复执行）与 Paused 暂停；中断的 Downloading/Merging/Exporting/Resolving 标记为可重试的 Failed。Paused 任务点击继续走重解析路径。
 - 限制：仅 Python 下载路径已接入；队列串行（同时一个下载 worker，解析可并发）；Go/系统下载器未接入；后台 DATA_TRANSFER 连续任务与基础通知已接入并模拟器验证（Home 后下载持续≥60s 且字节增长、进度/完成通知与系统传输通知释放）；锁屏长时/进程回收自动续跑/真机待验收；`saveDir` 另存与 `exportPath` 持久化、默认清晰度/仅音频真实选档未逐档回归；跨进程续传依赖原链接可重解析且选项匹配 tag/index，不保证受限/登录站点成功。
+
+## 9. R2/8 兼容契约与能力清单
+- Python 调用边界：`python/bridge.py` 的 `call` RPC 仅允许 `Capabilities` 清单 `rpcWhitelist` 与既有 `invoke` 顶层业务入口（init/parse/download/cancel/poll 等），不可信参数不能任意调用 Python 内部方法。真实源码契约由 `tools/host_compat.py` 以 AST 校验 `android_bridge`/共享模块等方法名、签名、默认值与私有依赖（`tools/test_contracts.py` 覆盖签名变化与缺失方法）。R3 清单见 `docs/API_INVENTORY.md`（脚本生成）。
+- Go 契约：复用 `pan/protocol.json` 与实际 `main.go` 注册表、ArkTS 调用；`setSpeedBudget(speedBudgetKB:number)` 是独立可选扩展，不写入上游 `protocol.json`；未知可选字段安全忽略，缺失/类型错误的必需字段报 `invalid_params`，旧引擎缺少扩展命令降级跳过（`PanService.setSpeedBudgetKB`）。
+- 能力描述：`entry/src/main/ets/generated/Capabilities.ets` 为构建期静态清单（`python3 tools/host_compat.py --write`），区分接口存在/依赖可用/鸿蒙可执行/客户端已接入/当前版本允许开放；运行时 `services/Capabilities.ets` 仅读取静态清单与已有 ready 状态，不初始化第二引擎、不高频轮询；旧引擎无能力接口时按协议基线命令保守回退。
+- Provider 与设置：`Capabilities.ets` 统一 Provider 描述（ID/名称/图标回退/登录方式/目录/批量/续传/分享/版本要求）；Telegram、UC、迅雷集中暂缓，未知 Provider 默认不开放；设置描述支持 boolean/enum/number/text、默认值/范围/能力条件，当前接入 connections/codecPref/showHdr/speedLimitKB/saveDir 校验。
+- 数据兼容：`DownloadStore.ets` 保持旧任务字段，`schemaVersion=2` 包装并幂等迁移旧数组与 v2 数据，保留未知较新版本与损坏内容（只读/备份不覆盖）；`services/TaskCompat.ets` 在服务边界转换 Python/Go 任务状态、进度、文件、重试、登录错误与媒体格式；不重写数据库、不触碰 AssetStore 与 Go 账号数据。

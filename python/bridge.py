@@ -26,6 +26,13 @@ STATE = {
     'connections': 8, 'speed_limit_kb': 0, 'apply_connections': None,
 }
 SPEED_PATCHED = False
+# 鸿蒙侧合法业务调用的显式白名单：NAPI 不可用任意名字反射上游内部方法。
+BRIDGE_CALL_WHITELIST = frozenset({
+    'collection_entries', 'collection_more', 'cover', 'history_add', 'history_clear',
+    'history_delete', 'history_list', 'history_sections', 'parse_clear', 'parse_counts',
+    'parse_delete', 'parse_list', 'set_codec_pref', 'set_connections', 'set_show_hdr',
+})
+RPC_CALL_WHITELIST = frozenset({'qr_poll', 'bili_status', 'qr_start', 'bili_logout'})
 MAX_KEYS = 64
 KEYS_LOCK = threading.Lock()
 
@@ -75,6 +82,8 @@ def _rpc_worker():
             ab = STATE['ab']
             if ab is None:
                 raise RuntimeError('内核尚未初始化')
+            if job['name'] not in RPC_CALL_WHITELIST:
+                raise PermissionError('接口未授权: ' + str(job['name']))
             fn = getattr(ab, job['name'], None)
             if not callable(fn):
                 raise RuntimeError('未知接口: ' + str(job['name']))
@@ -94,10 +103,14 @@ def _rpc_worker():
 def _rpc_submit(payload):
     global RPC_SEQ, RPC_WORKER_STARTED
     name = str(payload.get('name') or '')
+    if name not in RPC_CALL_WHITELIST:
+        return {'ok': False, 'id': '', 'error': '接口未授权'}
     ab = STATE['ab']
-    fn = getattr(ab, name, None) if ab is not None else None
+    if ab is None:
+        return {'ok': False, 'id': '', 'error': '内核尚未初始化'}
+    fn = getattr(ab, name, None)
     if not callable(fn):
-        return {'ok': False, 'id': '', 'error': '未知接口' if ab is not None else '内核尚未初始化'}
+        return {'ok': False, 'id': '', 'error': '未知接口'}
     with RPC_LOCK:
         RPC_SEQ += 1
         job_id = 'rpc-' + str(RPC_SEQ)
@@ -675,7 +688,10 @@ def invoke(method, args):
             return _reply({'ok': True, 'released': released_count, 'pinned': len(keep)})
         ab = STATE['ab']
         if ab is not None and method == 'call' and payload.get('name'):
-            fn = getattr(ab, str(payload['name']), None)
+            cname = str(payload['name'])
+            if cname not in BRIDGE_CALL_WHITELIST:
+                return _reply({'ok': False, 'error': '接口未授权'})
+            fn = getattr(ab, cname, None)
             if not callable(fn):
                 return _reply({'ok': False, 'error': '未知接口'})
             values = payload.get('args') or {}

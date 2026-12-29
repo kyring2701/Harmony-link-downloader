@@ -6,6 +6,7 @@ import {
   DownloadTaskState,
   isTerminalState
 } from '../models/DownloadTask';
+import { mapPythonTaskState } from '../services/TaskCompat';
 
 interface RawTask {
   title?: string;
@@ -54,41 +55,15 @@ function baseName(path: string): string {
   return slash >= 0 ? p.substring(slash + 1) : p;
 }
 
+export const DOWNLOAD_STORE_SCHEMA_VERSION: number = 2;
+
+interface StoreEnvelope {
+  schemaVersion?: number;
+  tasks?: RawTask[];
+}
+
 function parseState(value: string | undefined, status: string): DownloadTaskState {
-  switch (value) {
-    case 'created':
-      return DownloadTaskState.Created;
-    case 'resolving':
-      return DownloadTaskState.Resolving;
-    case 'queued':
-      return DownloadTaskState.Queued;
-    case 'downloading':
-      return DownloadTaskState.Downloading;
-    case 'paused':
-      return DownloadTaskState.Paused;
-    case 'merging':
-      return DownloadTaskState.Merging;
-    case 'exporting':
-      return DownloadTaskState.Exporting;
-    case 'completed':
-      return DownloadTaskState.Completed;
-    case 'failed':
-      return DownloadTaskState.Failed;
-    case 'cancelled':
-      return DownloadTaskState.Cancelled;
-    default:
-      break;
-  }
-  if (status.indexOf('取消') >= 0) {
-    return DownloadTaskState.Cancelled;
-  }
-  if (status.indexOf('失败') >= 0 || status.indexOf('异常') >= 0) {
-    return DownloadTaskState.Failed;
-  }
-  if (status.indexOf('下载中') >= 0 || status.indexOf('下载') === 0) {
-    return DownloadTaskState.Downloading;
-  }
-  return DownloadTaskState.Completed;
+  return mapPythonTaskState(value, status);
 }
 
 function parseSource(value: string | undefined): DownloadTaskSource {
@@ -184,25 +159,68 @@ function applyPatch(task: DownloadTask, patch: DownloadTaskPatch): DownloadTask 
  */
 export class DownloadStore {
   private tasks: DownloadTask[] = [];
+  /** 未知较新版本或解析失败时的原始文本；serialize 原样返回，绝不覆盖。 */
+  private preservedText: string = '';
+  private migratedFrom: number = DOWNLOAD_STORE_SCHEMA_VERSION;
 
+  /**
+   * 兼容旧版 tasks.json 数组与 schemaVersion 包装；迁移幂等。
+   * 未知较新版本 / 解析失败保留原文，返回空列表供 UI 安全展示。
+   */
   load(text: string): DownloadTask[] {
+    this.preservedText = '';
+    this.migratedFrom = DOWNLOAD_STORE_SCHEMA_VERSION;
+    this.tasks = [];
     if (text.length === 0) {
-      this.tasks = [];
       return [];
     }
     try {
-      const raw = JSON.parse(text) as RawTask[];
-      const list: DownloadTask[] = [];
-      if (Array.isArray(raw)) {
+      const parsed = JSON.parse(text) as Object;
+      if (Array.isArray(parsed)) {
+        const raw = parsed as RawTask[];
         for (let i = 0; i < raw.length; i++) {
-          list.push(normalize(raw[i], i));
+          this.tasks.push(normalize(raw[i], i));
         }
+        this.migratedFrom = 1;
+        return this.list();
       }
-      this.tasks = list;
+      const env = parsed as StoreEnvelope;
+      const ver = env.schemaVersion;
+      if (typeof ver !== 'number' || ver > DOWNLOAD_STORE_SCHEMA_VERSION || !Array.isArray(env.tasks)) {
+        this.preservedText = text;
+        return [];
+      }
+      const rows = env.tasks as RawTask[];
+      for (let i = 0; i < rows.length; i++) {
+        this.tasks.push(normalize(rows[i], i));
+      }
+      this.migratedFrom = ver;
+      return this.list();
     } catch (e) {
-      this.tasks = [];
+      this.preservedText = text;
+      return [];
     }
-    return this.list();
+  }
+
+  /** 幂等迁移入口：返回规范文本；不改变当前内存列表。未知较新版本原样返回。 */
+  migrate(text: string): string {
+    const oldTasks = this.tasks;
+    const oldPreserved = this.preservedText;
+    const oldFrom = this.migratedFrom;
+    this.load(text);
+    const out = this.serialize();
+    this.tasks = oldTasks;
+    this.preservedText = oldPreserved;
+    this.migratedFrom = oldFrom;
+    return out;
+  }
+
+  isPreservingUnknownData(): boolean {
+    return this.preservedText.length > 0;
+  }
+
+  migrationSourceVersion(): number {
+    return this.migratedFrom;
   }
 
   list(): DownloadTask[] {
@@ -298,6 +316,13 @@ export class DownloadStore {
   }
 
   serialize(): string {
-    return JSON.stringify(this.tasks);
+    if (this.preservedText.length > 0) {
+      return this.preservedText;
+    }
+    const env: StoreEnvelope = {
+      schemaVersion: DOWNLOAD_STORE_SCHEMA_VERSION,
+      tasks: JSON.parse(JSON.stringify(this.tasks)) as RawTask[]
+    };
+    return JSON.stringify(env);
   }
 }

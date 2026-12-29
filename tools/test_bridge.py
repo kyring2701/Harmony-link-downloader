@@ -104,6 +104,9 @@ def load_bridge():
     spec = importlib.util.spec_from_file_location("bridge_under_test", ROOT / "python/bridge.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    # 模拟测试专用的假上游方法：仅扩展测试进程内白名单，不进入生产白名单。
+    mod.BRIDGE_CALL_WHITELIST = set(mod.BRIDGE_CALL_WHITELIST) | {"history_query"}
+    mod.RPC_CALL_WHITELIST = set(mod.RPC_CALL_WHITELIST) | {"rpc_echo", "rpc_slow", "rpc_fail"}
     return mod
 
 

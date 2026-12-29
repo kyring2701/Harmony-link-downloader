@@ -104,10 +104,25 @@ def parse_gradle_text(text: str):
         if not mm or not mm.group(1).strip():
             raise PackError("Gradle %s declaration missing" % name)
         return mm.group(1).strip()
+    install_deps = {}
+    for name, ver in re.findall(r'install\("([A-Za-z0-9_.\-]+)==([^"\s]+)"\)', text):
+        if ver.startswith("$"):
+            var = ver[1:].strip("{}")
+            mm = re.search(r"val\s+" + re.escape(var) + r'\s*=\s*"([^"]+)"', text)
+            if not mm or not mm.group(1).strip():
+                raise PackError("unresolved Gradle install() version variable: %s" % ver)
+            ver = mm.group(1).strip()
+        if name in install_deps and install_deps[name] != ver:
+            raise PackError("conflicting Gradle install() versions for %s" % name)
+        install_deps[name] = ver
+    for required in ("yt-dlp", "yt-dlp-ejs", "requests", "segno", "mutagen"):
+        if required not in install_deps:
+            raise PackError("Gradle install() dependency declaration missing: %s" % required)
     return {
         "patterns": items,
         "ytDlpVersion": version("ytDlpVersion"),
         "ytDlpEjsVersion": version("ytDlpEjsVersion"),
+        "installDependencies": install_deps,
     }
 
 
@@ -213,10 +228,7 @@ def collect_managed(root: Path, require_lock=True):
     lock = load_lock(root, required=require_lock)
     if lock is not None:
         deps = lock.get("python", {}).get("dependencies", {})
-        expected = {
-            "yt-dlp": gradle["ytDlpVersion"],
-            "yt-dlp-ejs": gradle["ytDlpEjsVersion"],
-        }
+        expected = gradle["installDependencies"]
         if deps != expected:
             raise PackError(
                 "Python dependency version mismatch: gradle=%s lock=%s (refusing to fake dependency update)"

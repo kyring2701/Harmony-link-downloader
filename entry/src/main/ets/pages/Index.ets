@@ -8,6 +8,7 @@ import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { util } from '@kit.ArkTS';
 import { applyThemeMode, normalizeThemeMode, THEME_CHOICES, ThemeChoice, THEME_SYSTEM } from '../utils/Theme';
 import { PY_REV } from '../generated/PythonRev';
+import { Capabilities } from '../services/Capabilities';
 
 import {
   OptionItem,
@@ -999,6 +1000,10 @@ struct Index {
       return;
     }
     const kb = limits[index];
+    if (!Capabilities.settingAccepts('speedLimitKB', kb)) {
+      this.speedLimitNotice = '不支持的限速设置';
+      return;
+    }
     this.speedLimitKB = kb;
     this.speedLimitLoaded = true;
     this.persistSettings();
@@ -3035,6 +3040,10 @@ struct Index {
   }
 
   private changeConnections(n: number): void {
+    if (!Capabilities.settingAccepts('connections', n)) {
+      this.status = '不支持的连接数设置';
+      return;
+    }
     this.connections = n;
     this.persistSettings();
     if (this.ready) {
@@ -3049,6 +3058,10 @@ struct Index {
   }
 
   private changeCodec(v: string): void {
+    if (!Capabilities.settingAccepts('codecPref', v)) {
+      this.status = '不支持的编码偏好设置';
+      return;
+    }
     this.codecPref = v;
     this.persistSettings();
     if (this.ready) {
@@ -3063,6 +3076,9 @@ struct Index {
   }
 
   private changeShowHdr(on: boolean): void {
+    if (!Capabilities.settingAccepts('showHdr', on)) {
+      return;
+    }
     this.showHdr = on;
     this.persistSettings();
     if (this.ready) {

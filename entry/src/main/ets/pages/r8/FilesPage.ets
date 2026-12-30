@@ -1,4 +1,5 @@
 import { FileItem, categoryLabel } from '../../models/FileItem';
+import { accentPrimary, accentSelectedBg } from '../../utils/Theme';
 import { Space, Type } from '../../design/Tokens';
 import { formatBytes } from '../../design/Format';
 import { AppIcon } from '../../components/ui/Icon';
@@ -10,6 +11,9 @@ export struct FilesPage {
   @Prop saveDir: string = '';
   @Prop scanning: boolean = false;
   @Prop glassEnabled: boolean = true;
+  @StorageProp('uiThemeMode') uiThemeMode: string = 'system';
+  @StorageProp('uiAccentColor') uiAccentColor: string = 'deepblue';
+  @StorageProp('systemDark') systemDark: boolean = false;
   @Link expandedPath: string;
   @Link selectMode: boolean;
   @Link selectedPaths: string[];
@@ -296,8 +300,8 @@ export struct FilesPage {
         .width(22)
         .height(22)
         .borderRadius(11)
-        .backgroundColor(this.isSelected(file.path) ? $r('app.color.ds_primary') : $r('app.color.ds_chip_bg'))
-        .border({ width: 1, color: this.isSelected(file.path) ? $r('app.color.ds_primary') : $r('app.color.ds_divider') })
+        .backgroundColor(this.isSelected(file.path) ? accentPrimary(this.uiAccentColor, this.uiThemeMode) : $r('app.color.ds_chip_bg'))
+        .border({ width: 1, color: this.isSelected(file.path) ? accentPrimary(this.uiAccentColor, this.uiThemeMode) : $r('app.color.ds_divider') })
       }
       Stack() {
         AppIcon({ name: this.iconOf(file.category), glyphSize: 19, tint: $r('app.color.ds_text_body') })
@@ -352,7 +356,7 @@ export struct FilesPage {
     .width('100%')
     .padding({ left: this.selectMode ? 10 : 14, right: 8, top: 11, bottom: 11 })
     .alignItems(VerticalAlign.Center)
-    .backgroundColor(this.selectMode && this.isSelected(file.path) ? $r('app.color.ds_selected_bg') : Color.Transparent)
+    .backgroundColor(this.selectMode && this.isSelected(file.path) ? accentSelectedBg(this.uiAccentColor, this.uiThemeMode) : Color.Transparent)
     .onClick(() => {
       if (this.selectMode) {
         this.toggleSelect(file);
@@ -389,8 +393,8 @@ export struct FilesPage {
           .width(21)
           .height(21)
           .borderRadius(11)
-          .backgroundColor(this.isSelected(file.path) ? $r('app.color.ds_primary') : $r('app.color.ds_card_bg'))
-          .border({ width: 1, color: this.isSelected(file.path) ? $r('app.color.ds_primary') : $r('app.color.ds_divider') })
+          .backgroundColor(this.isSelected(file.path) ? accentPrimary(this.uiAccentColor, this.uiThemeMode) : $r('app.color.ds_card_bg'))
+          .border({ width: 1, color: this.isSelected(file.path) ? accentPrimary(this.uiAccentColor, this.uiThemeMode) : $r('app.color.ds_divider') })
           .margin({ top: 8, right: 8 })
         } else {
           RoundIconButton({ icon: 'more', diameter: 30, plain: true, label: '文件操作：' + file.name, onPress: () => {
@@ -419,7 +423,7 @@ export struct FilesPage {
     .borderRadius(18)
     .backgroundColor($r('app.color.ds_card_bg'))
     .border({ width: this.selectMode && this.isSelected(file.path) ? 1 : 0,
-      color: this.selectMode && this.isSelected(file.path) ? $r('app.color.ds_primary') : Color.Transparent })
+      color: this.selectMode && this.isSelected(file.path) ? accentPrimary(this.uiAccentColor, this.uiThemeMode) : Color.Transparent })
     .onClick(() => {
       if (this.selectMode) {
         this.toggleSelect(file);
@@ -606,7 +610,7 @@ export struct FilesPage {
               .fontColor($r('app.color.ds_text_muted'))
             Blank()
             if (this.scanning) {
-              LoadingProgress().width(16).height(16).color($r('app.color.ds_primary'))
+              LoadingProgress().width(16).height(16).color(accentPrimary(this.uiAccentColor, this.uiThemeMode))
             }
           }
           .width('100%')

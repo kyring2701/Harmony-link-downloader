@@ -1,6 +1,7 @@
 import { DownloadTask, DownloadTaskState } from '../../models/DownloadTask';
 import { SubFile } from '../../models/AppModels';
 import { Capabilities } from '../../services/Capabilities';
+import { isTaskActivelyRunning } from '../../services/TaskLifecycle';
 import { Radius, Space, Type } from '../../design/Tokens';
 import { formatBytes, formatSpeed, isTaskActive, taskStateText } from '../../design/Format';
 import { AppCard, EmptyState, PillTag, TopBar } from '../../components/ui/Surfaces';
@@ -175,12 +176,12 @@ export struct TaskDetailPage {
               .width('100%')
           }
           Flex({ direction: FlexDirection.Row, wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
-            if ((isTaskActive(t.state) || t.id === this.activeTaskId) && Capabilities.taskActionAllowed('python', 'pause')) {
+            if (isTaskActivelyRunning(t, this.activeTaskId, this.busy) && Capabilities.taskActionAllowed('python', 'pause')) {
               QButton({ label: '暂停下载', icon: 'pause', compact: true, primary: true, onPress: () => {
                 this.onPause();
               } })
             }
-            if ((isTaskActive(t.state) || t.id === this.activeTaskId) && Capabilities.taskActionAllowed('python', 'cancel')) {
+            if (isTaskActivelyRunning(t, this.activeTaskId, this.busy) && Capabilities.taskActionAllowed('python', 'cancel')) {
               QButton({ label: '取消', icon: 'close', compact: true, primary: false, danger: true, onPress: () => {
                 this.onCancel();
               } })

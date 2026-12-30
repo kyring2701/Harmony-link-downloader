@@ -21,6 +21,7 @@ import { ClipService } from './ClipService';
 import {
   RecoveryAction, RecoveryTaskLike, StartOutcome, recoveryPlan, classifyStartAck, planResumeFailure, resolveResumeMode
 } from './ResumePolicy';
+import { canRemoveTaskRecord } from './TaskLifecycle';
 
 export interface DownloadResult {
   taskId: string;
@@ -283,6 +284,15 @@ export class DownloadService {
     this.onActiveChanged();
   }
 
+  /** 只释放与任务 id 对应的活动槽，避免迟到事件清掉另一个正在运行的任务。 */
+  private clearActiveFor(id: string): boolean {
+    if (id.length === 0 || id !== this.activeTaskId) {
+      return false;
+    }
+    this.clearActive();
+    return true;
+  }
+
   private failTask(id: string, status: string, error: string, resumable: boolean): void {
     if (id.length === 0) {
       return;
@@ -300,6 +310,8 @@ export class DownloadService {
       this.bridge.unpinKey(id);
     } catch (e) {
     }
+    // 任何失败路径都必须释放该任务独占的活动槽；否则失败记录会被锁死，既不能重试也不能移除。
+    this.clearActiveFor(id);
   }
 
   private handleProgress(ev: PortEvent): void {
@@ -439,10 +451,15 @@ export class DownloadService {
   private async handleDownload(raw: PortData, taskId: string): Promise<void> {
     const id = taskId.length > 0 ? taskId : this.activeTaskId;
     const task = id.length > 0 ? this.store.get(id) : null;
+    const wasActive = id.length > 0 && id === this.activeTaskId;
     if (taskId.length > 0 && task === null) {
       return;
     }
     if (task && isTerminalState(task.state)) {
+      if (this.clearActiveFor(id)) {
+        this.pump();
+        this.syncContinuous();
+      }
       return;
     }
     const normalized = normalizePythonDownload(raw as Object);
@@ -471,8 +488,8 @@ export class DownloadService {
           this.notifyTask(task, (cancelled ? '已取消：' : '下载失败：') + task.title, message);
         }
       }
-      if (id === this.activeTaskId) {
-        this.clearActive();
+      if (wasActive) {
+        this.clearActiveFor(id);
         this.onStatus(cancelled ? '已取消下载' : '下载失败: ' + message);
       }
       this.persistTasks();
@@ -665,8 +682,8 @@ export class DownloadService {
             (exportNote.length > 0 ? exportNote : (files.length > 0 ? filename : '下载完成')));
       }
     }
-    if (id === this.activeTaskId) {
-      this.clearActive();
+    if (wasActive) {
+      this.clearActiveFor(id);
       this.onStatus(taskState === DownloadTaskState.Failed ? '下载完成，但合流失败: ' + mergeError :
         (exportNote.length > 0 ? '下载完成，但导出失败；可在任务页重试另存' : '下载完成'));
     }
@@ -713,10 +730,15 @@ export class DownloadService {
     const id = (ev.task_id && ev.task_id.length > 0) ? ev.task_id : this.activeTaskId;
     const message = ev.message ?? '未知错误';
     const task = id.length > 0 ? this.store.get(id) : null;
+    const wasActive = id.length > 0 && id === this.activeTaskId;
     if (ev.task_id !== undefined && ev.task_id.length > 0 && task === null) {
       return;
     }
     if (task !== null && isTerminalState(task.state)) {
+      if (this.clearActiveFor(id)) {
+        this.pump();
+        this.syncContinuous();
+      }
       return;
     }
     if (ev.reselect === true) {
@@ -724,8 +746,8 @@ export class DownloadService {
         this.failTask(id, '需要重新选择：' + message, message, false);
         this.notifyTask(task, '需要重新选择：' + task.title, message);
       }
-      if (id === this.activeTaskId) {
-        this.clearActive();
+      if (wasActive) {
+        this.clearActiveFor(id);
         this.onStatus('需要重新选择：' + message);
       }
       this.persistTasks();
@@ -758,8 +780,8 @@ export class DownloadService {
       if (this.queue.indexOf(id) < 0) {
         this.queue.unshift(id);
       }
-      if (id === this.activeTaskId) {
-        this.clearActive();
+      if (wasActive) {
+        this.clearActiveFor(id);
         this.onStatus(plan.toStatus);
       }
       this.persistTasks();
@@ -778,8 +800,8 @@ export class DownloadService {
         this.notifyTask(task, '下载失败：' + task.title, message);
       }
     }
-    if (id === this.activeTaskId) {
-      this.clearActive();
+    if (wasActive) {
+      this.clearActiveFor(id);
       this.onStatus('下载失败: ' + message);
     }
     this.persistTasks();
@@ -1155,7 +1177,7 @@ export class DownloadService {
     if (!t) {
       return;
     }
-    if (t.id === this.activeTaskId) {
+    if (!canRemoveTaskRecord(t, this.activeTaskId, this.busy)) {
       this.onStatus('请先暂停或取消当前下载，再删除该任务');
       return;
     }
@@ -1171,10 +1193,15 @@ export class DownloadService {
       this.bridge.unpinKey(t.id);
     } catch (e) {
     }
+    const wasActive = this.clearActiveFor(t.id);
     this.store.removeAt(index);
     this.persistTasks();
     this.onTasksChanged();
     this.onStatus('已删除任务记录（沙盒下载文件与已导出副本仍保留）');
+    if (wasActive) {
+      this.pump();
+      this.syncContinuous();
+    }
   }
 
   /** 批量暂停：当前活动任务走原生暂停；排队任务安全移出队列并标记暂停，可随后继续。 */
@@ -1229,9 +1256,17 @@ export class DownloadService {
   removeTasks(ids: string[]): void {
     const list = this.store.list();
     const indices: number[] = [];
+    let releasedActive = false;
     for (let i = 0; i < ids.length; i++) {
       const id = ids[i];
-      if (id === this.activeTaskId) {
+      let target: DownloadTask | null = null;
+      for (let j = 0; j < list.length; j++) {
+        if (list[j].id === id) {
+          target = list[j];
+          break;
+        }
+      }
+      if (target === null || !canRemoveTaskRecord(target, this.activeTaskId, this.busy)) {
         continue;
       }
       for (let j = 0; j < list.length; j++) {
@@ -1252,6 +1287,9 @@ export class DownloadService {
         this.bridge.unpinKey(id);
       } catch (e) {
       }
+      if (this.clearActiveFor(id)) {
+        releasedActive = true;
+      }
     }
     indices.sort((a: number, b: number) => b - a);
     for (let i = 0; i < indices.length; i++) {
@@ -1260,6 +1298,10 @@ export class DownloadService {
     this.persistTasks();
     this.onTasksChanged();
     this.onStatus('已删除 ' + indices.length.toString() + ' 条任务记录（磁盘文件保留）');
+    if (releasedActive) {
+      this.pump();
+      this.syncContinuous();
+    }
   }
 
   /** 清理终态记录；活动、排队、暂停及可恢复任务保留。 */

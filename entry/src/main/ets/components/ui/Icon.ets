@@ -36,6 +36,35 @@ export function iconRes(name: string): Resource {
     case 'tasks_active': return $r('app.media.ic_tasks_active');
     case 'files_active': return $r('app.media.ic_files_active');
     case 'user_active': return $r('app.media.ic_user_active');
+    // Accent variants for the active bottom navigation glyphs.
+    case 'download_active_lake': return $r('app.media.ic_download_active_lake');
+    case 'tasks_active_lake': return $r('app.media.ic_tasks_active_lake');
+    case 'files_active_lake': return $r('app.media.ic_files_active_lake');
+    case 'user_active_lake': return $r('app.media.ic_user_active_lake');
+    case 'download_active_teal': return $r('app.media.ic_download_active_teal');
+    case 'tasks_active_teal': return $r('app.media.ic_tasks_active_teal');
+    case 'files_active_teal': return $r('app.media.ic_files_active_teal');
+    case 'user_active_teal': return $r('app.media.ic_user_active_teal');
+    case 'download_active_mint': return $r('app.media.ic_download_active_mint');
+    case 'tasks_active_mint': return $r('app.media.ic_tasks_active_mint');
+    case 'files_active_mint': return $r('app.media.ic_files_active_mint');
+    case 'user_active_mint': return $r('app.media.ic_user_active_mint');
+    case 'download_active_aurora': return $r('app.media.ic_download_active_aurora');
+    case 'tasks_active_aurora': return $r('app.media.ic_tasks_active_aurora');
+    case 'files_active_aurora': return $r('app.media.ic_files_active_aurora');
+    case 'user_active_aurora': return $r('app.media.ic_user_active_aurora');
+    case 'download_active_sakura': return $r('app.media.ic_download_active_sakura');
+    case 'tasks_active_sakura': return $r('app.media.ic_tasks_active_sakura');
+    case 'files_active_sakura': return $r('app.media.ic_files_active_sakura');
+    case 'user_active_sakura': return $r('app.media.ic_user_active_sakura');
+    case 'download_active_sunset': return $r('app.media.ic_download_active_sunset');
+    case 'tasks_active_sunset': return $r('app.media.ic_tasks_active_sunset');
+    case 'files_active_sunset': return $r('app.media.ic_files_active_sunset');
+    case 'user_active_sunset': return $r('app.media.ic_user_active_sunset');
+    case 'download_active_graphite': return $r('app.media.ic_download_active_graphite');
+    case 'tasks_active_graphite': return $r('app.media.ic_tasks_active_graphite');
+    case 'files_active_graphite': return $r('app.media.ic_files_active_graphite');
+    case 'user_active_graphite': return $r('app.media.ic_user_active_graphite');
     // Semantic aliases used by older business pages. Keeping them here avoids a
     // fallback to the generic link glyph when a page asks for a related concept.
     case 'folder':

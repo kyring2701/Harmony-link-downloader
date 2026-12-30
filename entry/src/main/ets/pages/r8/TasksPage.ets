@@ -1,4 +1,5 @@
 import { DownloadTask, DownloadTaskState } from '../../models/DownloadTask';
+import { accentPrimary, accentPrimaryText } from '../../utils/Theme';
 import { PanTaskView } from '../../models/PanModels';
 import { panStatusLabel } from '../../services/PanService';
 import { Capabilities } from '../../services/Capabilities';
@@ -7,15 +8,11 @@ import { formatBytes, formatSpeed, isTaskActive } from '../../design/Format';
 import { AppIcon } from '../../components/ui/Icon';
 import { FilterTabs, QButton, RoundIconButton, SearchField } from '../../components/ui/Controls';
 import { TaskCard } from '../../components/ui/TaskCard';
-
-interface TaskEntry {
-  task: DownloadTask;
-  index: number;
-}
+import { TaskRow } from './TaskRow';
 
 @Component
 export struct TasksPage {
-  @Prop tasks: DownloadTask[] = [];
+  @Prop @Watch('onTasksPropChanged') tasks: DownloadTask[] = [];
   @Prop panTasks: PanTaskView[] = [];
   @Prop activeTaskId: string = '';
   @Prop busy: boolean = false;
@@ -26,11 +23,15 @@ export struct TasksPage {
   @Prop exportError: string = '';
   @Prop panStarting: boolean = false;
   @Prop glassEnabled: boolean = true;
+  @StorageProp('uiThemeMode') uiThemeMode: string = 'system';
+  @StorageProp('uiAccentColor') uiAccentColor: string = 'deepblue';
+  @StorageProp('systemDark') systemDark: boolean = false;
   @Link selectMode: boolean;
   @Link selectedIds: string[];
   @Link searchOpen: boolean;
-  @State filterIndex: number = 0;
-  @State searchText: string = '';
+  @State @Watch('onListFilterChanged') filterIndex: number = 0;
+  @State @Watch('onListFilterChanged') searchText: string = '';
+  @State rows: TaskRow[] = [];
   onOpenTask: (index: number) => void = (index: number) => {};
   onPause: () => void = () => {};
   onCancel: () => void = () => {};
@@ -54,16 +55,67 @@ export struct TasksPage {
   onOpenSpeed: () => void = () => {};
   onOpenPan: () => void = () => {};
 
-  private entries(): TaskEntry[] {
-    const out: TaskEntry[] = [];
+  private entries(): TaskRow[] {
+    const out: TaskRow[] = [];
     const q = this.searchText.trim().toLowerCase();
     for (let i = 0; i < this.tasks.length; i++) {
       const t = this.tasks[i];
       if (this.matches(t) && this.textMatches(t.title, t.filename, q)) {
-        out.push({ task: t, index: i });
+        out.push(new TaskRow(t, i));
       }
     }
     return out;
+  }
+
+  aboutToAppear(): void {
+    this.syncRows();
+  }
+
+  onTasksPropChanged(): void {
+    this.syncRows();
+  }
+
+  onListFilterChanged(): void {
+    this.syncRows();
+  }
+
+  /**
+   * 稳定 key 的 ForEach 不会为同 ID 的 item 重新执行生成器；这里复用 TaskRow
+   * 并原位替换 task 引用，@ObjectLink 子组件即可在进度/状态变化时局部刷新。
+   */
+  private syncRows(): void {
+    const next = this.entries();
+    const oldById = new Map<string, TaskRow>();
+    for (let i = 0; i < this.rows.length; i++) {
+      oldById.set(this.rows[i].id, this.rows[i]);
+    }
+    const merged: TaskRow[] = [];
+    for (let i = 0; i < next.length; i++) {
+      const item = next[i];
+      const prev = oldById.get(item.id);
+      if (prev !== undefined) {
+        if (prev.task !== item.task) {
+          prev.task = item.task;
+        }
+        if (prev.index !== item.index) {
+          prev.index = item.index;
+        }
+        merged.push(prev);
+        oldById.delete(item.id);
+      } else {
+        merged.push(item);
+      }
+    }
+    if (merged.length !== this.rows.length || oldById.size > 0) {
+      this.rows = merged;
+      return;
+    }
+    for (let i = 0; i < merged.length; i++) {
+      if (merged[i] !== this.rows[i]) {
+        this.rows = merged;
+        return;
+      }
+    }
   }
 
   private textMatches(title: string, filename: string, q: string): boolean {
@@ -323,7 +375,7 @@ export struct TasksPage {
         LoadingProgress()
           .width(16)
           .height(16)
-          .color($r('app.color.ds_primary'))
+          .color(accentPrimary(this.uiAccentColor, this.uiThemeMode))
         Text(this.activeTitle.length > 0 ? this.activeTitle : '正在下载')
           .fontSize(Type.caption)
           .fontColor($r('app.color.ds_text_primary'))
@@ -341,7 +393,7 @@ export struct TasksPage {
         Text(formatSpeed(this.totalSpeed()))
           .fontSize(Type.caption)
           .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.ds_primary_text'))
+          .fontColor(accentPrimaryText(this.uiAccentColor, this.uiThemeMode))
       }
       if (this.queued > 0) {
         Text('等待 ' + this.queued.toString())
@@ -376,7 +428,7 @@ export struct TasksPage {
           Progress({ value: this.panPercent(t), total: 100, type: ProgressType.Linear })
             .width('100%')
             .height(3)
-            .color($r('app.color.ds_primary'))
+            .color(accentPrimary(this.uiAccentColor, this.uiThemeMode))
             .backgroundColor($r('app.color.ds_chip_bg'))
             .style({ strokeWidth: 3, enableSmoothEffect: true })
         }
@@ -472,7 +524,7 @@ export struct TasksPage {
           }
           if (this.parsing) {
             Row({ space: 8 }) {
-              LoadingProgress().width(16).height(16).color($r('app.color.ds_primary'))
+              LoadingProgress().width(16).height(16).color(accentPrimary(this.uiAccentColor, this.uiThemeMode))
               Text('正在解析新链接，后台下载不受影响')
                 .fontSize(Type.caption)
                 .fontColor($r('app.color.ds_text_body'))
@@ -499,24 +551,24 @@ export struct TasksPage {
             onChange: (index: number) => { this.filterIndex = index; }
           })
 
-          if (this.entries().length > 0) {
+          if (this.rows.length > 0) {
             Column() {
-              ForEach(this.entries(), (entry: TaskEntry) => {
+              ForEach(this.rows, (row: TaskRow) => {
                 Column() {
                   TaskCard({
-                    task: entry.task,
+                    row: row,
                     activeTaskId: this.activeTaskId,
                     busy: this.busy,
                     selectMode: this.selectMode,
-                    selected: this.isSelected(entry.task.id),
+                    selected: this.isSelected(row.task.id),
                     onOpen: () => {
-                      this.onOpenTask(entry.index);
+                      this.onOpenTask(row.index);
                     },
                     onLongPress: () => {
-                      this.enterSelect(entry.task.id);
+                      this.enterSelect(row.task.id);
                     },
                     onToggleSelect: () => {
-                      this.toggleSelect(entry.task.id);
+                      this.toggleSelect(row.task.id);
                     },
                     onPause: () => {
                       this.onPause();
@@ -525,22 +577,22 @@ export struct TasksPage {
                       this.onCancel();
                     },
                     onCancelQueued: () => {
-                      this.onCancelQueuedTask(entry.task);
+                      this.onCancelQueuedTask(row.task);
                     },
                     onResume: () => {
-                      this.onResumeTask(entry.task);
+                      this.onResumeTask(row.task);
                     },
                     onOpenFile: () => {
-                      this.onOpenFile(entry.task);
+                      this.onOpenFile(row.task);
                     },
                     onShare: () => {
-                      this.onShareTask(entry.task);
+                      this.onShareTask(row.task);
                     },
                     onSaveAs: () => {
-                      this.onSaveAs(entry.task);
+                      this.onSaveAs(row.task);
                     },
                     onRemove: () => {
-                      this.onRemoveTask(entry.task);
+                      this.onRemoveTask(row.task);
                     }
                   })
                   Divider()
@@ -548,7 +600,7 @@ export struct TasksPage {
                     .color($r('app.color.ds_divider_soft'))
                     .margin({ left: 54, right: 4 })
                 }
-              }, (entry: TaskEntry) => entry.task.id)
+              }, (row: TaskRow) => row.id)
             }
             .width('100%')
             .padding({ left: 4, right: 4 })
@@ -565,7 +617,7 @@ export struct TasksPage {
                   .fontColor($r('app.color.ds_text_body'))
                 Blank()
                 if (this.panStarting) {
-                  LoadingProgress().width(16).height(16).color($r('app.color.ds_primary'))
+                  LoadingProgress().width(16).height(16).color(accentPrimary(this.uiAccentColor, this.uiThemeMode))
                 }
               }
               .width('100%')

@@ -1,6 +1,7 @@
 import { curves } from '@kit.ArkUI';
 import { Motion, Radius, Space, Type } from '../../design/Tokens';
 import { AppIcon } from './Icon';
+import { accentPrimary, themeChipBg } from '../../utils/Theme';
 
 /** Primary/secondary action with a spring press response; cancellation and finger-out always restore. */
 @Component
@@ -12,6 +13,10 @@ export struct QButton {
   @Prop loading: boolean = false;
   @Prop compact: boolean = false;
   @Prop danger: boolean = false;
+  @StorageProp('uiThemeMode') uiThemeMode: string = 'system';
+  @StorageProp('uiAccentColor') uiAccentColor: string = 'deepblue';
+  @StorageProp('uiReduceMotion') uiReduceMotion: boolean = false;
+  @StorageProp('systemDark') systemDark: boolean = false;
   @State pressed: boolean = false;
   onPress: () => void = () => {};
 
@@ -38,10 +43,10 @@ export struct QButton {
     .height(this.compact ? 40 : 50)
     .padding({ left: this.compact ? 16 : 20, right: this.compact ? 16 : 20 })
     .borderRadius(Radius.pill)
-    .backgroundColor(this.primary ? $r('app.color.ds_button') : $r('app.color.ds_chip_bg'))
+    .backgroundColor(this.primary ? accentPrimary(this.uiAccentColor, this.uiThemeMode) : themeChipBg(this.uiThemeMode))
     .opacity(this.disabled || this.loading ? 0.38 : 1)
     .scale({ x: this.pressed ? 0.96 : 1, y: this.pressed ? 0.96 : 1 })
-    .animation({ curve: curves.springMotion(0.24, 0.72, 0.15) })
+    .animation({ curve: curves.springMotion(0.24, 0.72, 0.15), duration: this.uiReduceMotion ? 0 : Motion.press })
     .onTouch((event: TouchEvent) => {
       if (this.disabled || this.loading) {
         this.pressed = false;
@@ -71,6 +76,9 @@ export struct RoundIconButton {
   @Prop glass: boolean = false;
   @Prop plain: boolean = false;
   @Prop label: string = '';
+  @StorageProp('uiThemeMode') uiThemeMode: string = 'system';
+  @StorageProp('uiReduceMotion') uiReduceMotion: boolean = false;
+  @StorageProp('systemDark') systemDark: boolean = false;
   @State pressed: boolean = false;
   onPress: () => void = () => {};
 
@@ -81,12 +89,12 @@ export struct RoundIconButton {
     .width(this.diameter)
     .height(this.diameter)
     .borderRadius(this.diameter / 2)
-    .backgroundColor(this.plain ? Color.Transparent : (this.glass ? $r('app.color.ds_glass_tint') : $r('app.color.ds_chip_bg')))
+    .backgroundColor(this.plain ? Color.Transparent : (this.glass ? $r('app.color.ds_glass_tint') : themeChipBg(this.uiThemeMode)))
     .border({ width: this.glass ? 1 : 0, color: this.glass ? $r('app.color.ds_glass_stroke') : Color.Transparent })
     .backgroundBlurStyle(this.glass ? BlurStyle.Thin : BlurStyle.NONE)
     .opacity(this.disabled ? 0.4 : 1)
     .scale({ x: this.pressed ? 0.92 : 1, y: this.pressed ? 0.92 : 1 })
-    .animation({ curve: curves.springMotion(0.24, 0.7, 0.15) })
+    .animation({ curve: curves.springMotion(0.24, 0.7, 0.15), duration: this.uiReduceMotion ? 0 : Motion.press })
     .onTouch((event: TouchEvent) => {
       if (this.disabled) {
         this.pressed = false;

@@ -1,5 +1,6 @@
 import { Radius, Space, Type } from '../../design/Tokens';
 import { AppIcon } from './Icon';
+import { accentSelectedBg, themeCardBg, themeChipBg } from '../../utils/Theme';
 
 /** Consistent surface hierarchy: flat cards for dense content, restrained glass for chrome/sheets. */
 @Component
@@ -9,6 +10,10 @@ export struct AppCard {
   @Prop glass: boolean = false;
   @Prop elevated: boolean = false;
   @Prop accent: boolean = false;
+  @StorageProp('uiThemeMode') uiThemeMode: string = 'system';
+  @StorageProp('uiAccentColor') uiAccentColor: string = 'deepblue';
+  @StorageProp('uiGlassEnabled') uiGlassEnabled: boolean = true;
+  @StorageProp('systemDark') systemDark: boolean = false;
   @BuilderParam content: () => void = this.emptyContent;
 
   @Builder
@@ -23,13 +28,13 @@ export struct AppCard {
     .alignItems(HorizontalAlign.Start)
     .padding(this.pad)
     .borderRadius(this.radius)
-    .backgroundColor(this.accent ? $r('app.color.ds_selected_bg') :
-      (this.elevated ? $r('app.color.ds_surface_elevated') : $r('app.color.ds_card_bg')))
+    .backgroundColor(this.accent ? accentSelectedBg(this.uiAccentColor, this.uiThemeMode) :
+      (this.elevated ? themeChipBg(this.uiThemeMode) : themeCardBg(this.uiThemeMode)))
     .border({
-      width: this.glass ? 1 : 0,
+      width: this.glass && this.uiGlassEnabled ? 1 : 0,
       color: this.glass ? $r('app.color.ds_glass_stroke') : Color.Transparent
     })
-    .backgroundBlurStyle(this.glass ? BlurStyle.Thin : BlurStyle.NONE, {
+    .backgroundBlurStyle(this.glass && this.uiGlassEnabled ? BlurStyle.Thin : BlurStyle.NONE, {
       colorMode: ThemeColorMode.SYSTEM,
       adaptiveColor: AdaptiveColor.DEFAULT,
       scale: 1

@@ -309,6 +309,9 @@ export interface SettingsRec {
   wifiOnly?: boolean;
   dataSaver?: boolean;
   fontScale?: number;
+  accentColor?: string;
+  glassEnabled?: boolean;
+  reduceMotion?: boolean;
 }
 
 export interface GalleryImage {

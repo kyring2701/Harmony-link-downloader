@@ -1,6 +1,7 @@
 import { Radius, Space, Type } from '../../design/Tokens';
 import { AppIcon } from './Icon';
 import { RoundIconButton } from './Controls';
+import { accentPrimary, accentPrimaryText, accentSelectedBg, themeCardBg, themeChipBg } from '../../utils/Theme';
 
 @Component
 export struct SettingRow {
@@ -70,6 +71,9 @@ export struct ToggleSettingRow {
   @Prop caption: string = '';
   @Prop icon: string = '';
   @Prop isOn: boolean = false;
+  @StorageProp('uiThemeMode') uiThemeMode: string = 'system';
+  @StorageProp('uiAccentColor') uiAccentColor: string = 'deepblue';
+  @StorageProp('systemDark') systemDark: boolean = false;
   onToggle: (value: boolean) => void = (value: boolean) => {};
 
   build() {
@@ -100,7 +104,7 @@ export struct ToggleSettingRow {
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
       Toggle({ type: ToggleType.Switch, isOn: this.isOn })
-        .selectedColor($r('app.color.ds_primary'))
+        .selectedColor(accentPrimary(this.uiAccentColor, this.uiThemeMode))
         .switchPointColor($r('app.color.ds_on_primary'))
         .onChange((value: boolean) => {
           this.onToggle(value);
@@ -118,6 +122,8 @@ export struct ToggleSettingRow {
 export struct SettingGroup {
   @Prop title: string = '';
   @Prop caption: string = '';
+  @StorageProp('uiThemeMode') uiThemeMode: string = 'system';
+  @StorageProp('systemDark') systemDark: boolean = false;
   @BuilderParam content: () => void = this.empty;
 
   @Builder
@@ -139,7 +145,7 @@ export struct SettingGroup {
       .width('100%')
       .padding({ left: 14, right: 10, top: 4, bottom: 4 })
       .borderRadius(18)
-      .backgroundColor($r('app.color.ds_card_bg'))
+      .backgroundColor(themeCardBg(this.uiThemeMode))
       if (this.caption.length > 0) {
         Text(this.caption)
           .fontSize(11)
@@ -162,6 +168,9 @@ export interface ChipChoice {
 export struct ChoiceChips {
   @Prop choices: ChipChoice[] = [];
   @Prop selected: string = '';
+  @StorageProp('uiThemeMode') uiThemeMode: string = 'system';
+  @StorageProp('uiAccentColor') uiAccentColor: string = 'deepblue';
+  @StorageProp('systemDark') systemDark: boolean = false;
   onChoose: (value: string) => void = (value: string) => {};
 
   build() {
@@ -170,9 +179,12 @@ export struct ChoiceChips {
         Text(choice.label)
           .fontSize(Type.caption)
           .fontWeight(this.selected === choice.value ? FontWeight.Bold : FontWeight.Regular)
-          .fontColor(this.selected === choice.value ? $r('app.color.ds_primary_text') : $r('app.color.ds_text_secondary'))
-          .backgroundColor(this.selected === choice.value ? $r('app.color.ds_selected_bg') : $r('app.color.ds_chip_bg'))
-          .border({ width: 1, color: this.selected === choice.value ? $r('app.color.ds_primary') : Color.Transparent })
+          .fontColor(this.selected === choice.value ?
+            accentPrimaryText(this.uiAccentColor, this.uiThemeMode) : $r('app.color.ds_text_secondary'))
+          .backgroundColor(this.selected === choice.value ?
+            accentSelectedBg(this.uiAccentColor, this.uiThemeMode) : themeChipBg(this.uiThemeMode))
+          .border({ width: 1, color: this.selected === choice.value ?
+            accentPrimary(this.uiAccentColor, this.uiThemeMode) : Color.Transparent })
           .borderRadius(12)
           .padding({ left: 12, right: 12, top: 7, bottom: 7 })
           .margin({ right: 8, bottom: 8 })

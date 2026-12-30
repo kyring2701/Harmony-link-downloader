@@ -17,6 +17,8 @@ export struct SettingsPage {
   @Prop section: string = '';
   @Prop glassEnabled: boolean = true;
   @Prop themeMode: string = 'system';
+  @Prop accentColor: string = 'deepblue';
+  @Prop reduceMotion: boolean = false;
   @Prop fontScale: number = 1.0;
   @Prop wifiOnly: boolean = false;
   @Prop dataSaver: boolean = false;
@@ -60,6 +62,9 @@ export struct SettingsPage {
   onBack: () => void = () => {};
   onTheme: (mode: string) => void = (mode: string) => {};
   onFontScale: (scale: number) => void = (scale: number) => {};
+  onAccent: (value: string) => void = (value: string) => {};
+  onGlassChange: (value: boolean) => void = (value: boolean) => {};
+  onReduceMotionChange: (value: boolean) => void = (value: boolean) => {};
   onWifiOnly: (value: boolean) => void = (value: boolean) => {};
   onDataSaver: (value: boolean) => void = (value: boolean) => {};
   onProxyInput: (text: string) => void = (text: string) => {};
@@ -172,6 +177,8 @@ export struct SettingsPage {
         themeMode: this.themeMode,
         fontScale: this.fontScale,
         glassEnabled: this.glassEnabled,
+        accentColor: this.accentColor,
+        reduceMotion: this.reduceMotion,
         onBack: () => {
           this.onBack();
         },
@@ -180,6 +187,15 @@ export struct SettingsPage {
         },
         onFontScale: (scale: number) => {
           this.onFontScale(scale);
+        },
+        onAccent: (value: string) => {
+          this.onAccent(value);
+        },
+        onGlassChange: (value: boolean) => {
+          this.onGlassChange(value);
+        },
+        onReduceMotionChange: (value: boolean) => {
+          this.onReduceMotionChange(value);
         }
       })
     } else if (this.section === 'network') {

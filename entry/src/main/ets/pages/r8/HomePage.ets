@@ -6,6 +6,7 @@ import { formatBytes, formatSpeed, taskStateText } from '../../design/Format';
 import { QButton, RoundIconButton } from '../../components/ui/Controls';
 import { AppIcon } from '../../components/ui/Icon';
 import { VideoCard } from '../../components/ui/VideoCard';
+import { accentPrimary, accentPrimaryText, themeChipBg, themePageBg } from '../../utils/Theme';
 
 export interface HomeActions {
   onParse: () => void;
@@ -44,6 +45,9 @@ export struct HomePage {
   @Prop recent: DownloadTask[] = [];
   @Prop busy: boolean = false;
   @Prop glassEnabled: boolean = true;
+  @StorageProp('uiThemeMode') uiThemeMode: string = 'system';
+  @StorageProp('uiAccentColor') uiAccentColor: string = 'deepblue';
+  @StorageProp('systemDark') systemDark: boolean = false;
   actions: HomeActions = {
     onParse: () => {}, onCancel: () => {}, onPasteParse: () => {}, onBatchParse: () => {},
     onStartDownload: (_cardIndex: number, _optIndex: number) => {},
@@ -76,6 +80,16 @@ export struct HomePage {
 
   private placeholder(): string {
     return this.magnetMode ? '粘贴磁力链接或种子内容' : '粘贴链接或分享内容';
+  }
+
+  /** 聚焦编辑时随内容自然增高（最多 5 行），离开编辑后收起为紧凑单行。 */
+  private inputHeight(): number {
+    if (!this.focused) {
+      return 50;
+    }
+    const newlines = this.url.split('\n').length - 1;
+    const lines = Math.max(1, Math.min(5, Math.ceil(this.url.length / 40) + newlines));
+    return 50 + (lines - 1) * 22;
   }
 
   private quickSelect(key: string): void {
@@ -138,13 +152,13 @@ export struct HomePage {
         name: icon,
         glyphSize: 19,
         tint: this.magnetMode && key === 'magnet' || key === 'batch' && this.batchOpen ?
-          $r('app.color.ds_primary') : $r('app.color.ds_text_secondary')
+          accentPrimary(this.uiAccentColor, this.uiThemeMode) : $r('app.color.ds_text_secondary')
       })
       Text(label)
         .fontSize(Type.small)
         .fontWeight(FontWeight.Medium)
         .fontColor(this.magnetMode && key === 'magnet' || key === 'batch' && this.batchOpen ?
-          $r('app.color.ds_primary_text') : $r('app.color.ds_text_secondary'))
+          accentPrimaryText(this.uiAccentColor, this.uiThemeMode) : $r('app.color.ds_text_secondary'))
         .maxLines(1)
     }
     .layoutWeight(1)
@@ -227,7 +241,7 @@ export struct HomePage {
         .fontSize(Type.body)
         .fontColor($r('app.color.ds_text_primary'))
         .placeholderColor($r('app.color.ds_text_body'))
-        .backgroundColor($r('app.color.ds_page_bg'))
+        .backgroundColor(themePageBg(this.uiThemeMode))
         .borderRadius(14)
         .padding(12)
         .onChange((value: string) => {
@@ -279,7 +293,7 @@ export struct HomePage {
         Column() {
           TextArea({ text: this.url, placeholder: this.placeholder() })
             .width('100%')
-            .height(108)
+            .height(this.inputHeight())
             .fontSize(16)
             .fontColor($r('app.color.ds_text_primary'))
             .placeholderColor($r('app.color.ds_text_body'))
@@ -323,7 +337,7 @@ export struct HomePage {
         .width('100%')
         .borderRadius(22)
         .backgroundColor($r('app.color.ds_card_bg'))
-        .border({ width: 1, color: this.focused ? $r('app.color.ds_primary') : $r('app.color.ds_divider') })
+        .border({ width: 1, color: this.focused ? accentPrimary(this.uiAccentColor, this.uiThemeMode) : $r('app.color.ds_divider') })
 
         // Contextual feedback stays inline, so parsing never shifts the whole page.
         if (this.parsing) {
@@ -332,7 +346,7 @@ export struct HomePage {
               LoadingProgress()
                 .width(18)
                 .height(18)
-                .color($r('app.color.ds_primary'))
+                .color(accentPrimary(this.uiAccentColor, this.uiThemeMode))
               Text(this.status.length > 0 ? this.status : '正在解析…')
                 .fontSize(Type.small)
                 .fontColor($r('app.color.ds_text_secondary'))
@@ -349,8 +363,8 @@ export struct HomePage {
             Progress({ value: this.progress, total: 100, type: ProgressType.Linear })
               .width('100%')
               .height(3)
-              .color($r('app.color.ds_primary'))
-              .backgroundColor($r('app.color.ds_chip_bg'))
+              .color(accentPrimary(this.uiAccentColor, this.uiThemeMode))
+              .backgroundColor(themeChipBg(this.uiThemeMode))
               .style({ strokeWidth: 2, enableSmoothEffect: true })
           }
           .width('100%')

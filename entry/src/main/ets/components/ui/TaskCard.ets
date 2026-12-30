@@ -1,17 +1,23 @@
-import { DownloadTask, DownloadTaskState } from '../../models/DownloadTask';
+import { DownloadTaskState } from '../../models/DownloadTask';
 import { Type } from '../../design/Tokens';
-import { formatBytes, formatSpeed, isTaskActive, taskStateText } from '../../design/Format';
+import { formatBytes, formatSpeed, taskStateText } from '../../design/Format';
 import { Capabilities } from '../../services/Capabilities';
+import { isTaskActivelyRunning } from '../../services/TaskLifecycle';
+import { TaskRow } from '../../pages/r8/TaskRow';
 import { AppIcon } from './Icon';
+import { accentPrimary, accentSelectedBg } from '../../utils/Theme';
 
 @Component
 export struct TaskCard {
-  @Prop task: DownloadTask = {} as DownloadTask;
+  @ObjectLink row: TaskRow;
   @Prop activeTaskId: string = '';
   @Prop busy: boolean = false;
   @Prop selectMode: boolean = false;
   @Prop selected: boolean = false;
   @Prop compact: boolean = false;
+  @StorageProp('uiThemeMode') uiThemeMode: string = 'system';
+  @StorageProp('uiAccentColor') uiAccentColor: string = 'deepblue';
+  @StorageProp('systemDark') systemDark: boolean = false;
   @State pressed: boolean = false;
   onOpen: () => void = () => {};
   onLongPress: () => void = () => {};
@@ -26,74 +32,75 @@ export struct TaskCard {
   onRemove: () => void = () => {};
 
   private isActive(): boolean {
-    return isTaskActive(this.task.state) || (this.task.id === this.activeTaskId && this.busy);
+    // 终态优先：失败/取消任务即使遇到迟到的 activeTaskId 也不能显示为下载中。
+    return isTaskActivelyRunning(this.row.task, this.activeTaskId, this.busy);
   }
 
   private canResume(): boolean {
-    if (this.task.state !== DownloadTaskState.Paused && this.task.state !== DownloadTaskState.Failed &&
-      this.task.state !== DownloadTaskState.Cancelled) {
+    if (this.row.task.state !== DownloadTaskState.Paused && this.row.task.state !== DownloadTaskState.Failed &&
+      this.row.task.state !== DownloadTaskState.Cancelled) {
       return false;
     }
-    const action = this.task.state === DownloadTaskState.Paused ? 'resume' : 'retry';
+    const action = this.row.task.state === DownloadTaskState.Paused ? 'resume' : 'retry';
     return Capabilities.taskActionAllowed('python', action) &&
-      (this.task.sourceUrl.length > 0 || this.task.parseKey.length > 0);
+      (this.row.task.sourceUrl.length > 0 || this.row.task.parseKey.length > 0);
   }
 
   private statusColor(): ResourceColor {
-    if (this.task.state === DownloadTaskState.Failed) {
+    if (this.row.task.state === DownloadTaskState.Failed) {
       return $r('app.color.ds_error_text');
     }
-    if (this.task.state === DownloadTaskState.Completed) {
+    if (this.row.task.state === DownloadTaskState.Completed) {
       return $r('app.color.ds_success_text');
     }
     return $r('app.color.ds_text_secondary');
   }
 
   private statusIcon(): string {
-    if (this.task.state === DownloadTaskState.Failed) {
+    if (this.row.task.state === DownloadTaskState.Failed) {
       return 'warning';
     }
-    if (this.task.state === DownloadTaskState.Completed) {
+    if (this.row.task.state === DownloadTaskState.Completed) {
       return 'check';
     }
-    if (this.task.state === DownloadTaskState.Paused) {
+    if (this.row.task.state === DownloadTaskState.Paused) {
       return 'pause';
     }
-    if (this.task.state === DownloadTaskState.Queued) {
+    if (this.row.task.state === DownloadTaskState.Queued) {
       return 'cloud';
     }
-    return this.task.contentType === 'audio' ? 'play' : 'download';
+    return this.row.task.contentType === 'audio' ? 'play' : 'download';
   }
 
   private hasProgress(): boolean {
-    return this.task.state === DownloadTaskState.Downloading || this.task.state === DownloadTaskState.Paused ||
-      this.task.state === DownloadTaskState.Resolving || this.task.state === DownloadTaskState.Merging ||
-      this.task.state === DownloadTaskState.Exporting;
+    return this.row.task.state === DownloadTaskState.Downloading || this.row.task.state === DownloadTaskState.Paused ||
+      this.row.task.state === DownloadTaskState.Resolving || this.row.task.state === DownloadTaskState.Merging ||
+      this.row.task.state === DownloadTaskState.Exporting;
   }
 
   private timeLabel(): string {
-    const ms = this.task.time > 0 ? this.task.time : this.task.createdAt;
+    const ms = this.row.task.time > 0 ? this.row.task.time : this.row.task.createdAt;
     const date = new Date(ms);
     return (date.getMonth() + 1).toString() + '月' + date.getDate().toString() + '日';
   }
 
   private progressValue(): number {
-    return Math.max(0, Math.min(100, this.task.progress ?? 0));
+    return Math.max(0, Math.min(100, this.row.task.progress ?? 0));
   }
 
   private sizeSummary(): string {
-    if (this.task.totalBytes > 0) {
-      return formatBytes(this.task.totalBytes);
+    if (this.row.task.totalBytes > 0) {
+      return formatBytes(this.row.task.totalBytes);
     }
-    if (this.task.downloadedBytes > 0) {
-      return formatBytes(this.task.downloadedBytes);
+    if (this.row.task.downloadedBytes > 0) {
+      return formatBytes(this.row.task.downloadedBytes);
     }
     return '';
   }
 
   private progressMeta(): string {
-    const parts: string[] = [taskStateText(this.task.state)];
-    if (this.task.progress > 0) {
+    const parts: string[] = [taskStateText(this.row.task.state)];
+    if (this.row.task.progress > 0) {
       parts.push(Math.round(this.progressValue()).toString() + '%');
     }
     const size = this.sizeSummary();
@@ -104,35 +111,35 @@ export struct TaskCard {
   }
 
   private stateLine(): string {
-    if (this.task.state === DownloadTaskState.Queued) {
+    if (this.row.task.state === DownloadTaskState.Queued) {
       return '等待当前任务完成后开始';
     }
-    if (this.task.state === DownloadTaskState.Failed) {
-      return this.task.error.length > 0 ? this.task.error : '下载失败，可重试';
+    if (this.row.task.state === DownloadTaskState.Failed) {
+      return this.row.task.error.length > 0 ? this.row.task.error : '下载失败，可重试';
     }
-    if (this.task.state === DownloadTaskState.Completed) {
+    if (this.row.task.state === DownloadTaskState.Completed) {
       const size = this.sizeSummary();
       return '已完成' + (size.length > 0 ? ' · ' + size : '') + ' · ' + this.timeLabel();
     }
-    if (this.task.state === DownloadTaskState.Cancelled) {
+    if (this.row.task.state === DownloadTaskState.Cancelled) {
       return '已取消';
     }
-    return taskStateText(this.task.state);
+    return taskStateText(this.row.task.state);
   }
 
   private mainActionIcon(): string {
-    if ((this.task.state === DownloadTaskState.Downloading || this.task.state === DownloadTaskState.Resolving ||
-      this.task.state === DownloadTaskState.Merging || this.task.state === DownloadTaskState.Exporting) &&
+    if ((this.row.task.state === DownloadTaskState.Downloading || this.row.task.state === DownloadTaskState.Resolving ||
+      this.row.task.state === DownloadTaskState.Merging || this.row.task.state === DownloadTaskState.Exporting) &&
       Capabilities.taskActionAllowed('python', 'pause')) {
       return 'pause';
     }
-    if (this.task.state === DownloadTaskState.Queued && Capabilities.taskActionAllowed('python', 'cancelQueued')) {
+    if (this.row.task.state === DownloadTaskState.Queued && Capabilities.taskActionAllowed('python', 'cancelQueued')) {
       return 'close';
     }
     if (this.canResume()) {
-      return this.task.state === DownloadTaskState.Paused ? 'play' : 'refresh';
+      return this.row.task.state === DownloadTaskState.Paused ? 'play' : 'refresh';
     }
-    if (this.task.state === DownloadTaskState.Completed && this.task.path.length > 0) {
+    if (this.row.task.state === DownloadTaskState.Completed && this.row.task.path.length > 0) {
       return 'play';
     }
     return '';
@@ -147,7 +154,7 @@ export struct TaskCard {
       return '重试下载';
     }
     if (icon === 'play') {
-      return this.task.state === DownloadTaskState.Completed ? '打开文件' : '继续下载';
+      return this.row.task.state === DownloadTaskState.Completed ? '打开文件' : '继续下载';
     }
     if (icon === 'close') {
       return '取消排队';
@@ -162,7 +169,7 @@ export struct TaskCard {
     } else if (icon === 'close') {
       this.onCancelQueued();
     } else if (icon === 'refresh' || icon === 'play') {
-      if (this.task.state === DownloadTaskState.Completed) {
+      if (this.row.task.state === DownloadTaskState.Completed) {
         this.onOpenFile();
       } else {
         this.onResume();
@@ -177,12 +184,12 @@ export struct TaskCard {
         this.onCancel();
       } });
     }
-    if (this.task.state === DownloadTaskState.Queued && Capabilities.taskActionAllowed('python', 'cancelQueued')) {
+    if (this.row.task.state === DownloadTaskState.Queued && Capabilities.taskActionAllowed('python', 'cancelQueued')) {
       items.push({ value: '取消排队', action: () => {
         this.onCancelQueued();
       } });
     }
-    if (this.task.state === DownloadTaskState.Completed && this.task.path.length > 0) {
+    if (this.row.task.state === DownloadTaskState.Completed && this.row.task.path.length > 0) {
       items.push({ value: '分享', action: () => {
         this.onShare();
       } });
@@ -198,7 +205,7 @@ export struct TaskCard {
 
   private rowBackground(): ResourceColor {
     if (this.selected) {
-      return $r('app.color.ds_selected_bg');
+      return accentSelectedBg(this.uiAccentColor, this.uiThemeMode);
     }
     if (this.pressed) {
       return $r('app.color.ds_chip_bg');
@@ -218,14 +225,14 @@ export struct TaskCard {
           .width(22)
           .height(22)
           .borderRadius(11)
-          .backgroundColor(this.selected ? $r('app.color.ds_primary') : Color.Transparent)
-          .border({ width: 1.5, color: this.selected ? $r('app.color.ds_primary') : $r('app.color.ds_text_body') })
+          .backgroundColor(this.selected ? accentPrimary(this.uiAccentColor, this.uiThemeMode) : Color.Transparent)
+          .border({ width: 1.5, color: this.selected ? accentPrimary(this.uiAccentColor, this.uiThemeMode) : $r('app.color.ds_text_body') })
         }
         Stack() {
           AppIcon({
             name: this.statusIcon(),
             glyphSize: 20,
-            tint: this.task.state === DownloadTaskState.Failed ? $r('app.color.ds_error_text') : $r('app.color.ds_text_secondary')
+            tint: this.row.task.state === DownloadTaskState.Failed ? $r('app.color.ds_error_text') : $r('app.color.ds_text_secondary')
           })
         }
         .width(42)
@@ -234,7 +241,7 @@ export struct TaskCard {
         .backgroundColor($r('app.color.ds_chip_bg'))
 
         Column({ space: 3 }) {
-          Text(this.task.title.length > 0 ? this.task.title : this.task.filename)
+          Text(this.row.task.title.length > 0 ? this.row.task.title : this.row.task.filename)
             .fontSize(15)
             .fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.ds_text_primary'))
@@ -248,11 +255,12 @@ export struct TaskCard {
               Progress({ value: this.progressValue(), total: 100, type: ProgressType.Linear })
                 .layoutWeight(1)
                 .height(3)
-                .color(this.task.state === DownloadTaskState.Paused ? $r('app.color.ds_text_body') : $r('app.color.ds_primary'))
+                .color(this.row.task.state === DownloadTaskState.Paused ? $r('app.color.ds_text_body') :
+                  accentPrimary(this.uiAccentColor, this.uiThemeMode))
                 .backgroundColor($r('app.color.ds_chip_bg'))
                 .style({ strokeWidth: 3, enableSmoothEffect: true })
-              if (this.task.state === DownloadTaskState.Downloading && this.task.speedBps > 0) {
-                Text(formatSpeed(this.task.speedBps))
+              if (this.row.task.state === DownloadTaskState.Downloading && this.row.task.speedBps > 0) {
+                Text(formatSpeed(this.row.task.speedBps))
                   .fontSize(Type.caption)
                   .fontColor($r('app.color.ds_text_body'))
               }
@@ -268,9 +276,9 @@ export struct TaskCard {
           } else {
             Text(this.stateLine())
               .fontSize(Type.caption)
-              .fontColor(this.task.state === DownloadTaskState.Failed ? $r('app.color.ds_error_text') :
-                (this.task.state === DownloadTaskState.Completed ? $r('app.color.ds_success_text') : $r('app.color.ds_text_body')))
-              .maxLines(this.task.state === DownloadTaskState.Failed ? 2 : 1)
+              .fontColor(this.row.task.state === DownloadTaskState.Failed ? $r('app.color.ds_error_text') :
+                (this.row.task.state === DownloadTaskState.Completed ? $r('app.color.ds_success_text') : $r('app.color.ds_text_body')))
+              .maxLines(this.row.task.state === DownloadTaskState.Failed ? 2 : 1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .lineHeight(17)
               .width('100%')
@@ -331,7 +339,7 @@ export struct TaskCard {
     .gesture(LongPressGesture({ repeat: false }).onAction(() => {
       this.onLongPress();
     }))
-    .accessibilityText((this.task.title.length > 0 ? this.task.title : this.task.filename) + '，' +
-      taskStateText(this.task.state) + (this.selected ? '，已选中' : ''))
+    .accessibilityText((this.row.task.title.length > 0 ? this.row.task.title : this.row.task.filename) + '，' +
+      taskStateText(this.row.task.state) + (this.selected ? '，已选中' : ''))
   }
 }

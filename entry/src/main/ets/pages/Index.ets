@@ -1,4 +1,5 @@
 import { zlib, BusinessError, pasteboard } from '@kit.BasicServicesKit';
+import { inputMethod } from '@kit.IMEKit';
 import { common } from '@kit.AbilityKit';
 import { systemShare } from '@kit.ShareKit';
 import { uniformTypeDescriptor as utd } from '@kit.ArkData';
@@ -6,7 +7,8 @@ import { fileIo as fs, picker, fileUri } from '@kit.CoreFileKit';
 import { webview } from '@kit.ArkWeb';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { util } from '@kit.ArkTS';
-import { applyThemeMode, applyFontScale, normalizeThemeMode, THEME_CHOICES, ThemeChoice, THEME_SYSTEM } from '../utils/Theme';
+import { applyThemeMode, applyFontScale, normalizeThemeMode, normalizeAccent, accentPrimary, accentPrimaryText,
+  accentSelectedBg, themePageBg, isDarkAppearance, DEFAULT_ACCENT, THEME_CHOICES, ThemeChoice, THEME_SYSTEM } from '../utils/Theme';
 import { FONT_SCALE_CHOICES, FontScaleChoice, normalizeFontScale } from '../utils/Appearance';
 import { currentNetworkSnapshot, wifiOnlyAllows, networkPolicyNotice } from '../services/NetworkPolicy';
 import { PY_REV } from '../generated/PythonRev';
@@ -58,6 +60,7 @@ import {
 import { PythonBridge } from '../services/PythonBridge';
 import { DownloadService, DownloadResult } from '../services/DownloadService';
 import { DownloadStore } from '../stores/DownloadStore';
+import { canRemoveTaskRecord } from '../services/TaskLifecycle';
 import { PanService, panStatusLabel } from '../services/PanService';
 import { PanExportService } from '../services/PanExportService';
 import { LoginService } from '../services/LoginService';
@@ -215,6 +218,9 @@ struct Index {
   @State showHdr: boolean = true;
   @State wantSubs: boolean = true;
   @State themeMode: string = THEME_SYSTEM;
+  @State accentColor: string = DEFAULT_ACCENT;
+  @State glassEnabled: boolean = true;
+  @State reduceMotion: boolean = false;
   @State fontScale: number = 1.0;
   @State wifiOnly: boolean = false;
   @State dataSaver: boolean = false;
@@ -433,6 +439,7 @@ struct Index {
   private async boot(): Promise<void> {
     try {
       this.loadSettings();
+      this.syncAppearanceStorage();
       applyThemeMode(getContext(this), this.themeMode);
       applyFontScale(getContext(this), this.fontScale);
       this.loadTasks();
@@ -688,7 +695,9 @@ struct Index {
     if (this.page === 'files') {
       this.refreshFiles();
     } else if (this.page === 'tasks') {
-      this.loadTasks();
+      // 页面切换只刷新内存视图。磁盘 tasks.json 只在真实启动时水合一次；
+      // 否则会把仍在进行的下载误标为“应用重启中断”，并用旧快照覆盖最新进度。
+      this.tasks = this.store.list();
     } else if (this.page === 'history') {
       this.loadHistory();
     }
@@ -995,7 +1004,7 @@ struct Index {
   }
 
   private confirmRemoveTask(task: DownloadTask): void {
-    if (task.id === this.activeTaskId) {
+    if (!canRemoveTaskRecord(task, this.activeTaskId, this.busy)) {
       this.status = '请先暂停或取消当前下载，再删除该任务';
       return;
     }
@@ -1162,6 +1171,16 @@ struct Index {
     this.handleParsed(ev.data ?? {}, ev.request_id ?? '');
   }
 
+  /** 解析结束后收起输入法，避免键盘长期遮挡结果卡片与下载主操作。 */
+  private dismissInputKeyboard(): void {
+    try {
+      inputMethod.getController().stopInputSession().then(() => {
+      }).catch((e: BusinessError) => {
+      });
+    } catch (e) {
+    }
+  }
+
   private handleParseError(ev: PortEvent): void {
     if (ev.request_id && ev.request_id.length > 0 && ev.request_id !== this.parseRequestId) {
       return;
@@ -1248,6 +1267,7 @@ struct Index {
       } else if (this.status.indexOf('解析失败') < 0) {
         this.status = '没有解析出可下载的内容';
       }
+      this.dismissInputKeyboard();
       this.loadHistory();
       return;
     }
@@ -4202,6 +4222,15 @@ struct Index {
       if (s.fontScale !== undefined) {
         this.fontScale = normalizeFontScale(s.fontScale);
       }
+      if (s.accentColor !== undefined) {
+        this.accentColor = normalizeAccent(s.accentColor);
+      }
+      if (s.glassEnabled !== undefined) {
+        this.glassEnabled = s.glassEnabled;
+      }
+      if (s.reduceMotion !== undefined) {
+        this.reduceMotion = s.reduceMotion;
+      }
       if (s.wifiOnly !== undefined) {
         this.wifiOnly = s.wifiOnly;
       }
@@ -4247,17 +4276,46 @@ struct Index {
       proxy: this.proxyUrl,
       wifiOnly: this.wifiOnly,
       dataSaver: this.dataSaver,
-      fontScale: this.fontScale
+      fontScale: this.fontScale,
+      accentColor: this.accentColor,
+      glassEnabled: this.glassEnabled,
+      reduceMotion: this.reduceMotion
     };
     this.writeText('settings.json', JSON.stringify(s));
   }
 
+  private syncAppearanceStorage(): void {
+    AppStorage.setOrCreate('uiThemeMode', this.themeMode);
+    AppStorage.setOrCreate('uiAccentColor', this.accentColor);
+    AppStorage.setOrCreate('uiGlassEnabled', this.glassEnabled);
+    AppStorage.setOrCreate('uiReduceMotion', this.reduceMotion);
+  }
+
   private changeTheme(mode: string): void {
     this.themeMode = normalizeThemeMode(mode);
+    this.syncAppearanceStorage();
     try {
       applyThemeMode(getContext(this), this.themeMode);
     } catch (e) {
     }
+    this.persistSettings();
+  }
+
+  private changeAccent(value: string): void {
+    this.accentColor = normalizeAccent(value);
+    this.syncAppearanceStorage();
+    this.persistSettings();
+  }
+
+  private changeGlass(on: boolean): void {
+    this.glassEnabled = on;
+    this.syncAppearanceStorage();
+    this.persistSettings();
+  }
+
+  private changeReduceMotion(on: boolean): void {
+    this.reduceMotion = on;
+    this.syncAppearanceStorage();
     this.persistSettings();
   }
 
@@ -4285,6 +4343,7 @@ struct Index {
     if (this.store.markInterrupted('应用重启时下载进程已结束')) {
       this.persistTasks();
     }
+    this.tasks = this.store.list();
   }
 
   private persistTasks(): void {
@@ -7438,7 +7497,8 @@ struct Index {
 
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
-      AmbientWash({ showAmbient: this.page === 'home' || this.page === 'tasks' || this.page === 'settings' || this.page === 'files', intensity: 1 })
+      AmbientWash({ showAmbient: this.themeMode !== 'oled' &&
+        (this.page === 'home' || this.page === 'tasks' || this.page === 'settings' || this.page === 'files'), intensity: 1 })
       Column() {
         if (this.selectedTaskId.length > 0) {
           TaskDetailPage({
@@ -7446,7 +7506,7 @@ struct Index {
             taskId: this.selectedTaskId,
             activeTaskId: this.activeTaskId,
             busy: this.busy,
-            glassEnabled: true,
+            glassEnabled: this.glassEnabled,
             onBack: () => {
               this.selectedTaskId = '';
             },
@@ -7508,7 +7568,7 @@ struct Index {
             optionCard: $optionCard,
             recent: this.recentTasks(),
             busy: this.busy,
-            glassEnabled: true,
+            glassEnabled: this.glassEnabled,
             actions: {
               onParse: () => {
                 this.extract();
@@ -7589,7 +7649,7 @@ struct Index {
             exportMessage: this.exportMsg,
             exportError: '',
             panStarting: this.panStarting,
-            glassEnabled: true,
+            glassEnabled: this.glassEnabled,
             selectMode: $taskSelectMode,
             selectedIds: $taskSelectedIds,
             searchOpen: $taskSearchOpen,
@@ -7679,7 +7739,7 @@ struct Index {
             files: this.fileItems,
             saveDir: this.saveDir,
             scanning: this.fileScanning,
-            glassEnabled: true,
+            glassEnabled: this.glassEnabled,
             expandedPath: $expandedFilePath,
             selectMode: $fileSelectMode,
             selectedPaths: $fileSelectedPaths,
@@ -7725,7 +7785,7 @@ struct Index {
               sections: this.sections,
               counts: this.counts,
               sectionId: this.historySection,
-              glassEnabled: true,
+              glassEnabled: this.glassEnabled,
               search: $historySearch,
               renameKey: $renameKey,
               renameText: $renameText,
@@ -7791,7 +7851,7 @@ struct Index {
               biliBusy: this.biliFavBusy,
               biliMsg: this.biliFavMsg,
               loggedIn: this.biliLoggedIn,
-              glassEnabled: true,
+              glassEnabled: this.glassEnabled,
               onLoadBili: () => {
                 this.loadBiliFavorites();
               },
@@ -7823,8 +7883,10 @@ struct Index {
         } else if (this.page === 'settings') {
           SettingsPage({
             section: this.settingsSection,
-            glassEnabled: true,
+            glassEnabled: this.glassEnabled,
             themeMode: this.themeMode,
+            accentColor: this.accentColor,
+            reduceMotion: this.reduceMotion,
             fontScale: this.fontScale,
             wifiOnly: this.wifiOnly,
             dataSaver: this.dataSaver,
@@ -7878,6 +7940,15 @@ struct Index {
             },
             onFontScale: (scale: number) => {
               this.changeFontScale(scale);
+            },
+            onAccent: (value: string) => {
+              this.changeAccent(value);
+            },
+            onGlassChange: (value: boolean) => {
+              this.changeGlass(value);
+            },
+            onReduceMotionChange: (value: boolean) => {
+              this.changeReduceMotion(value);
             },
             onWifiOnly: (value: boolean) => {
               this.changeWifiOnly(value);
@@ -8002,7 +8073,7 @@ struct Index {
         } else if (this.page === 'media') {
           MediaToolsPage({
             files: this.fileItems,
-            glassEnabled: true,
+            glassEnabled: this.glassEnabled,
             onBack: () => {
               this.onBackPress();
             }
@@ -8047,7 +8118,7 @@ struct Index {
               MiniTaskBar({
                 tasks: this.tasks,
                 panTasks: this.panTasks,
-                glassEnabled: true,
+                glassEnabled: this.glassEnabled,
                 onOpenTasks: () => {
                   this.goTab('tasks');
                 },
@@ -8061,7 +8132,7 @@ struct Index {
             }
             BottomNav({
               active: this.activeTab(),
-              glassEnabled: true,
+              glassEnabled: this.glassEnabled,
               hasActiveTask: this.hasRunningTransfer(),
               onSelect: (key: string) => {
                 this.goTab(key);
@@ -8756,5 +8827,6 @@ struct Index {
     }
     .width('100%')
     .height('100%')
+    .backgroundColor(themePageBg(this.themeMode))
   }
 }

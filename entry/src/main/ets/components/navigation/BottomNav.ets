@@ -1,6 +1,7 @@
 import { curves } from '@kit.ArkUI';
 import { AppIcon } from '../ui/Icon';
 import { Motion, Radius } from '../../design/Tokens';
+import { accentKey, accentPrimary, accentPrimaryText, accentSelectedBg } from '../../utils/Theme';
 
 interface NavItem {
   key: string;
@@ -24,6 +25,10 @@ export struct BottomNav {
   @Prop @Watch('onActiveChanged') active: string = 'home';
   @Prop glassEnabled: boolean = true;
   @Prop hasActiveTask: boolean = false;
+  @StorageProp('uiThemeMode') uiThemeMode: string = 'system';
+  @StorageProp('uiAccentColor') uiAccentColor: string = 'deepblue';
+  @StorageProp('systemDark') systemDark: boolean = false;
+  @StorageProp('uiReduceMotion') uiReduceMotion: boolean = false;
   @State selectedIndex: number = 0;
   @State navWidth: number = 0;
   @State dragging: boolean = false;
@@ -53,6 +58,14 @@ export struct BottomNav {
 
   private itemWidth(): number {
     return this.navWidth > 0 ? (this.navWidth - 12) / 4 : 0;
+  }
+
+  private iconName(item: NavItem, index: number): string {
+    if (this.previewIndex() !== index) {
+      return item.icon;
+    }
+    const key = accentKey(this.uiAccentColor);
+    return key === 'deepblue' ? item.icon + '_active' : item.icon + '_active_' + key;
   }
 
   private indicatorPosition(): number {
@@ -88,24 +101,25 @@ export struct BottomNav {
         .width(this.itemWidth())
         .height(this.dragging ? 46 : 50)
         .borderRadius(25)
-        .backgroundColor($r('app.color.ds_nav_indicator'))
+        .backgroundColor(accentSelectedBg(this.uiAccentColor, this.uiThemeMode))
         .position({ x: this.indicatorPosition(), y: this.dragging ? 9 : 7 })
         .scale({ x: this.dragging ? 1.04 : 1, y: 1 })
-        .animation({ duration: this.dragging ? 0 : 300, curve: curves.springMotion(0.34, 0.84, 0.2) })
+        .animation({ duration: this.dragging || this.uiReduceMotion ? 0 : 300, curve: curves.springMotion(0.34, 0.84, 0.2) })
 
       Row() {
         ForEach(NAV_ITEMS, (item: NavItem, index: number) => {
           Column({ space: 2 }) {
             Stack({ alignContent: Alignment.TopEnd }) {
               AppIcon({
-                name: this.previewIndex() === index ? item.icon + '_active' : item.icon,
-                glyphSize: 22
+                name: this.iconName(item, index),
+                glyphSize: 22,
+                tint: $r('app.color.ds_text_secondary')
               })
               if (item.key === 'tasks' && this.hasActiveTask) {
                 Circle()
                   .width(7)
                   .height(7)
-                  .fill($r('app.color.ds_primary'))
+                  .fill(accentPrimary(this.uiAccentColor, this.uiThemeMode))
                   .margin({ top: 1, right: 1 })
               }
             }
@@ -115,13 +129,13 @@ export struct BottomNav {
               .fontSize(11)
               .fontWeight(this.previewIndex() === index ? FontWeight.Bold : FontWeight.Medium)
               .fontColor(this.previewIndex() === index ?
-                $r('app.color.ds_nav_active_text') : $r('app.color.ds_text_body'))
+                accentPrimaryText(this.uiAccentColor, this.uiThemeMode) : $r('app.color.ds_text_body'))
           }
           .layoutWeight(1)
           .height(52)
           .justifyContent(FlexAlign.Center)
           .scale({ x: this.pressedIndex === index ? 0.93 : 1, y: this.pressedIndex === index ? 0.93 : 1 })
-          .animation({ curve: curves.springMotion(0.24, 0.72, 0.16), duration: Motion.press })
+          .animation({ curve: curves.springMotion(0.24, 0.72, 0.16), duration: this.uiReduceMotion ? 0 : Motion.press })
           .onTouch((event: TouchEvent) => {
             if (event.type === TouchType.Down) {
               this.pressedIndex = index;

@@ -1,4 +1,4 @@
-import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';
+import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { fileIo as fs } from '@kit.CoreFileKit';
@@ -19,6 +19,16 @@ export default class EntryAbility extends UIAbility {
     this.applyStoredTheme();
     this.handleSharedWant(want);
     AppStorage.setOrCreate('appInForeground', true);
+    this.syncSystemDark(this.context.config);
+  }
+
+  private syncSystemDark(config: Configuration): void {
+    AppStorage.setOrCreate('systemDark',
+      config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK);
+  }
+
+  onConfigurationUpdate(newConfig: Configuration): void {
+    this.syncSystemDark(newConfig);
   }
 
   private applyStoredTheme(): void {

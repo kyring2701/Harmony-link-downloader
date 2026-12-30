@@ -26,7 +26,7 @@ export struct QButton {
         })
       }
       Text(this.loading ? (this.label.length > 0 ? this.label + '中…' : '处理中…') : this.label)
-        .fontSize(this.compact ? Type.caption : Type.body)
+        .fontSize(this.compact ? Type.small : Type.body)
         .fontWeight(FontWeight.Medium)
         .fontColor(this.primary ? $r('app.color.ds_on_primary') :
           (this.danger ? $r('app.color.ds_error_text') : $r('app.color.ds_text_primary')))
@@ -35,11 +35,11 @@ export struct QButton {
     }
     .justifyContent(FlexAlign.Center)
     .width(this.compact ? undefined : '100%')
-    .height(this.compact ? 34 : 50)
-    .padding({ left: this.compact ? 12 : 18, right: this.compact ? 12 : 18 })
+    .height(this.compact ? 40 : 50)
+    .padding({ left: this.compact ? 16 : 20, right: this.compact ? 16 : 20 })
     .borderRadius(Radius.pill)
     .backgroundColor(this.primary ? $r('app.color.ds_button') : $r('app.color.ds_chip_bg'))
-    .opacity(this.disabled || this.loading ? 0.48 : 0.96)
+    .opacity(this.disabled || this.loading ? 0.38 : 1)
     .scale({ x: this.pressed ? 0.96 : 1, y: this.pressed ? 0.96 : 1 })
     .animation({ curve: curves.springMotion(0.24, 0.72, 0.15) })
     .onTouch((event: TouchEvent) => {
@@ -69,6 +69,7 @@ export struct RoundIconButton {
   @Prop diameter: number = 40;
   @Prop disabled: boolean = false;
   @Prop glass: boolean = false;
+  @Prop plain: boolean = false;
   @Prop label: string = '';
   @State pressed: boolean = false;
   onPress: () => void = () => {};
@@ -80,7 +81,7 @@ export struct RoundIconButton {
     .width(this.diameter)
     .height(this.diameter)
     .borderRadius(this.diameter / 2)
-    .backgroundColor(this.glass ? $r('app.color.ds_glass_tint') : $r('app.color.ds_chip_bg'))
+    .backgroundColor(this.plain ? Color.Transparent : (this.glass ? $r('app.color.ds_glass_tint') : $r('app.color.ds_chip_bg')))
     .border({ width: this.glass ? 1 : 0, color: this.glass ? $r('app.color.ds_glass_stroke') : Color.Transparent })
     .backgroundBlurStyle(this.glass ? BlurStyle.Thin : BlurStyle.NONE)
     .opacity(this.disabled ? 0.4 : 1)
@@ -137,11 +138,10 @@ export struct SearchField {
       }
     }
     .width('100%')
-    .height(46)
+    .height(44)
     .padding({ left: 14, right: 10 })
     .backgroundColor($r('app.color.ds_input_bg'))
-    .borderRadius(Radius.input)
-    .border({ width: 1, color: $r('app.color.ds_divider_soft') })
+    .borderRadius(14)
   }
 }
 
@@ -153,21 +153,32 @@ export struct FilterTabs {
 
   build() {
     Scroll() {
-      Row({ space: 8 }) {
+      Row({ space: 2 }) {
         ForEach(this.labels, (label: string, index: number) => {
-          Text(label)
-            .fontSize(Type.caption)
-            .fontWeight(this.selected === index ? FontWeight.Bold : FontWeight.Regular)
-            .fontColor(this.selected === index ? $r('app.color.ds_on_primary') : $r('app.color.ds_text_secondary'))
-            .backgroundColor(this.selected === index ? $r('app.color.ds_button') : $r('app.color.ds_chip_bg'))
-            .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-            .borderRadius(Radius.pill)
+          Column({ space: 5 }) {
+            Text(label)
+              .fontSize(Type.body)
+              .fontWeight(this.selected === index ? FontWeight.Bold : FontWeight.Regular)
+              .fontColor(this.selected === index ? $r('app.color.ds_text_primary') : $r('app.color.ds_text_body'))
+              .maxLines(1)
+            Column()
+              .width(18)
+              .height(3)
+              .borderRadius(2)
+              .backgroundColor(this.selected === index ? $r('app.color.ds_primary') : Color.Transparent)
+              .animation({ duration: Motion.fast, curve: curves.cubicBezierCurve(0.2, 0.8, 0.2, 1.0) })
+          }
+            .constraintSize({ minWidth: 48 })
+            .height(42)
+            .padding({ left: 10, right: 10 })
+            .justifyContent(FlexAlign.Center)
             .onClick(() => {
               if (this.selected !== index) {
                 this.selected = index;
                 this.onChange(index);
               }
             })
+            .accessibilityText(label + (this.selected === index ? '，已选中' : ''))
         }, (label: string, index: number) => index.toString() + label)
       }
     }

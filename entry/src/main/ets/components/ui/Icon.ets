@@ -30,6 +30,23 @@ export function iconRes(name: string): Resource {
     case 'refresh': return $r('app.media.ic_refresh');
     case 'edit': return $r('app.media.ic_edit');
     case 'account': return $r('app.media.ic_account');
+    // Selected navigation glyphs carry the brand stroke directly so outline
+    // quality is preserved (Image.fillColor would fill open paths).
+    case 'download_active': return $r('app.media.ic_download_active');
+    case 'tasks_active': return $r('app.media.ic_tasks_active');
+    case 'files_active': return $r('app.media.ic_files_active');
+    case 'user_active': return $r('app.media.ic_user_active');
+    // Semantic aliases used by older business pages. Keeping them here avoids a
+    // fallback to the generic link glyph when a page asks for a related concept.
+    case 'folder':
+    case 'document': return $r('app.media.ic_files');
+    case 'wifi': return $r('app.media.ic_network');
+    case 'spark': return $r('app.media.ic_appearance');
+    case 'info': return $r('app.media.ic_help');
+    case 'clock': return $r('app.media.ic_history');
+    case 'entries':
+    case 'collection': return $r('app.media.ic_tasks');
+    case 'comment': return $r('app.media.ic_edit');
     default: return $r('app.media.ic_link');
   }
 }
@@ -44,7 +61,6 @@ export struct AppIcon {
     Image(iconRes(this.name))
       .width(this.glyphSize)
       .height(this.glyphSize)
-      .fillColor(this.tint)
       .objectFit(ImageFit.Contain)
       .draggable(false)
       .accessibilityLevel('no')

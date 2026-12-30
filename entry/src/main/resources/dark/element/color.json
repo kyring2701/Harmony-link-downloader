@@ -18,31 +18,31 @@
     },
     {
       "name": "ds_page_bg",
-      "value": "#101217"
+      "value": "#111216"
     },
     {
       "name": "ds_card_bg",
-      "value": "#1B1E26"
+      "value": "#1B1D23"
     },
     {
       "name": "ds_selected_bg",
-      "value": "#25325F"
+      "value": "#26335C"
     },
     {
       "name": "ds_chip_bg",
-      "value": "#242936"
+      "value": "#242832"
     },
     {
       "name": "ds_input_bg",
-      "value": "#141821"
+      "value": "#171A20"
     },
     {
       "name": "ds_text_primary",
-      "value": "#F1F4FF"
+      "value": "#F2F3F5"
     },
     {
       "name": "ds_text_secondary",
-      "value": "#D3DAEC"
+      "value": "#C9CFDA"
     },
     {
       "name": "ds_text_tertiary",
@@ -50,11 +50,11 @@
     },
     {
       "name": "ds_text_body",
-      "value": "#A3AEC6"
+      "value": "#A2A9B6"
     },
     {
       "name": "ds_text_muted",
-      "value": "#94A0B8"
+      "value": "#9AA2B0"
     },
     {
       "name": "ds_text_disabled",
@@ -66,11 +66,11 @@
     },
     {
       "name": "ds_divider",
-      "value": "#222838"
+      "value": "#2A2E38"
     },
     {
       "name": "ds_divider_soft",
-      "value": "#171B24"
+      "value": "#232731"
     },
     {
       "name": "ds_success",
@@ -118,7 +118,7 @@
     },
     {
       "name": "ds_glass_tint",
-      "value": "#CC1B1E26"
+      "value": "#B822252D"
     },
     {
       "name": "ds_glass_stroke",
@@ -134,11 +134,11 @@
     },
     {
       "name": "ds_surface_elevated",
-      "value": "#232733"
+      "value": "#22252D"
     },
     {
       "name": "ds_nav_bg",
-      "value": "#D9121620"
+      "value": "#B81A1C22"
     },
     {
       "name": "ds_ambient",
@@ -147,6 +147,14 @@
     {
       "name": "ds_shadow",
       "value": "#66000000"
+    },
+    {
+      "name": "ds_nav_indicator",
+      "value": "#334D6BFE"
+    },
+    {
+      "name": "ds_nav_active_text",
+      "value": "#C7D2FF"
     }
   ]
 }

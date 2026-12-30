@@ -1,6 +1,6 @@
 import { curves } from '@kit.ArkUI';
 
-/** R8 design tokens. Keep spacing, radii and motion in one place so pages do not drift. */
+/** R8.1 design tokens: one restrained visual system for every page. */
 export class Space {
   static readonly xs: number = 4;
   static readonly sm: number = 8;
@@ -14,7 +14,7 @@ export class Space {
 
 export class Radius {
   static readonly tiny: number = 8;
-  static readonly input: number = 18;
+  static readonly input: number = 16;
   static readonly card: number = 22;
   static readonly hero: number = 26;
   static readonly sheet: number = 28;
@@ -24,8 +24,8 @@ export class Radius {
 export class Type {
   static readonly display: number = 28;
   static readonly title: number = 22;
-  static readonly card: number = 17;
-  static readonly cardTitle: number = 17;
+  static readonly card: number = 18;
+  static readonly cardTitle: number = 16;
   static readonly body: number = 15;
   static readonly small: number = 13;
   static readonly caption: number = 12;

@@ -16,23 +16,23 @@ export struct SettingRow {
     Row({ space: 12 }) {
       if (this.icon.length > 0) {
         Stack() {
-          AppIcon({ name: this.icon, glyphSize: 18, tint: this.danger ? $r('app.color.ds_error_text') : $r('app.color.ds_primary_text') })
+          AppIcon({ name: this.icon, glyphSize: 19, tint: this.danger ? $r('app.color.ds_error_text') : $r('app.color.ds_text_secondary') })
         }
-        .width(36)
-        .height(36)
-        .borderRadius(12)
-        .backgroundColor(this.danger ? $r('app.color.ds_error_bg_soft') : $r('app.color.ds_selected_bg'))
+        .width(34)
+        .height(34)
+        .borderRadius(10)
+        .backgroundColor(this.danger ? $r('app.color.ds_error_bg_soft') : $r('app.color.ds_chip_bg'))
       }
       Column({ space: 2 }) {
         Text(this.label)
-          .fontSize(Type.body)
+          .fontSize(Type.cardTitle)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.danger ? $r('app.color.ds_error_text') : $r('app.color.ds_text_primary'))
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
         if (this.caption.length > 0) {
           Text(this.caption)
-            .fontSize(11)
+            .fontSize(Type.caption)
             .fontColor($r('app.color.ds_text_body'))
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -42,8 +42,8 @@ export struct SettingRow {
       .layoutWeight(1)
       if (this.value.length > 0) {
         Text(this.value)
-          .fontSize(Type.caption)
-          .fontColor($r('app.color.ds_text_secondary'))
+          .fontSize(Type.small)
+          .fontColor($r('app.color.ds_text_body'))
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .constraintSize({ maxWidth: 130 })
@@ -53,8 +53,8 @@ export struct SettingRow {
       }
     }
     .width('100%')
-    .constraintSize({ minHeight: 58 })
-    .padding({ top: 8, bottom: 8, left: 2, right: 2 })
+    .constraintSize({ minHeight: 56 })
+    .padding({ top: 6, bottom: 6, left: 4, right: 4 })
     .onClick(() => {
       this.onTap();
     })
@@ -76,16 +76,16 @@ export struct ToggleSettingRow {
     Row({ space: 12 }) {
       if (this.icon.length > 0) {
         Stack() {
-          AppIcon({ name: this.icon, glyphSize: 18, tint: $r('app.color.ds_primary_text') })
+          AppIcon({ name: this.icon, glyphSize: 19, tint: $r('app.color.ds_text_secondary') })
         }
-        .width(36)
-        .height(36)
-        .borderRadius(12)
-        .backgroundColor($r('app.color.ds_selected_bg'))
+        .width(34)
+        .height(34)
+        .borderRadius(10)
+        .backgroundColor($r('app.color.ds_chip_bg'))
       }
       Column({ space: 2 }) {
         Text(this.label)
-          .fontSize(Type.body)
+          .fontSize(Type.cardTitle)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.ds_text_primary'))
           .maxLines(1)
@@ -107,8 +107,8 @@ export struct ToggleSettingRow {
         })
     }
     .width('100%')
-    .constraintSize({ minHeight: 58 })
-    .padding({ top: 8, bottom: 8, left: 2, right: 2 })
+    .constraintSize({ minHeight: 56 })
+    .padding({ top: 6, bottom: 6, left: 4, right: 4 })
     .accessibilityGroup(true)
     .accessibilityText(this.label + (this.caption.length > 0 ? '，' + this.caption : ''))
   }
@@ -127,20 +127,19 @@ export struct SettingGroup {
     Column({ space: 8 }) {
       if (this.title.length > 0) {
         Text(this.title)
-          .fontSize(Type.caption)
+          .fontSize(Type.small)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.ds_text_body'))
-          .padding({ left: 6 })
+          .padding({ left: 4 })
           .width('100%')
       }
       Column() {
         this.content()
       }
       .width('100%')
-      .padding({ left: 12, right: 12, top: 4, bottom: 4 })
-      .borderRadius(Radius.card)
+      .padding({ left: 14, right: 10, top: 4, bottom: 4 })
+      .borderRadius(18)
       .backgroundColor($r('app.color.ds_card_bg'))
-      .border({ width: 1, color: $r('app.color.ds_divider') })
       if (this.caption.length > 0) {
         Text(this.caption)
           .fontSize(11)
@@ -207,7 +206,7 @@ export struct PageHeading {
       }
     }
     .width('100%')
-    .padding({ top: 8, bottom: 2, left: 4 })
+    .padding({ top: 12, bottom: 4, left: 2 })
   }
 }
 
@@ -219,7 +218,7 @@ export struct SubPageHeader {
 
   build() {
     Row({ space: 10 }) {
-      RoundIconButton({ icon: 'back', label: '返回上一页', onPress: () => {
+      RoundIconButton({ icon: 'back', label: '返回上一页', plain: true, diameter: 42, onPress: () => {
         this.onBack();
       } })
       Column({ space: 2 }) {
@@ -232,7 +231,7 @@ export struct SubPageHeader {
           .width('100%')
         if (this.subtitle.length > 0) {
           Text(this.subtitle)
-            .fontSize(11)
+            .fontSize(Type.caption)
             .fontColor($r('app.color.ds_text_body'))
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -243,6 +242,6 @@ export struct SubPageHeader {
       .layoutWeight(1)
     }
     .width('100%')
-    .padding({ top: 8, bottom: 6 })
+    .padding({ top: 4, bottom: 4 })
   }
 }

@@ -1,10 +1,8 @@
 import { DownloadTask, DownloadTaskState } from '../../models/DownloadTask';
-import { Radius, Type } from '../../design/Tokens';
-import { formatBytes, formatClock, formatSpeed, isTaskActive, taskStateText } from '../../design/Format';
+import { Type } from '../../design/Tokens';
+import { formatBytes, formatSpeed, isTaskActive, taskStateText } from '../../design/Format';
 import { Capabilities } from '../../services/Capabilities';
 import { AppIcon } from './Icon';
-import { QButton } from './Controls';
-import { PillTag } from './Surfaces';
 
 @Component
 export struct TaskCard {
@@ -14,6 +12,7 @@ export struct TaskCard {
   @Prop selectMode: boolean = false;
   @Prop selected: boolean = false;
   @Prop compact: boolean = false;
+  @State pressed: boolean = false;
   onOpen: () => void = () => {};
   onLongPress: () => void = () => {};
   onToggleSelect: () => void = () => {};
@@ -30,6 +29,16 @@ export struct TaskCard {
     return isTaskActive(this.task.state) || (this.task.id === this.activeTaskId && this.busy);
   }
 
+  private canResume(): boolean {
+    if (this.task.state !== DownloadTaskState.Paused && this.task.state !== DownloadTaskState.Failed &&
+      this.task.state !== DownloadTaskState.Cancelled) {
+      return false;
+    }
+    const action = this.task.state === DownloadTaskState.Paused ? 'resume' : 'retry';
+    return Capabilities.taskActionAllowed('python', action) &&
+      (this.task.sourceUrl.length > 0 || this.task.parseKey.length > 0);
+  }
+
   private statusColor(): ResourceColor {
     if (this.task.state === DownloadTaskState.Failed) {
       return $r('app.color.ds_error_text');
@@ -37,15 +46,12 @@ export struct TaskCard {
     if (this.task.state === DownloadTaskState.Completed) {
       return $r('app.color.ds_success_text');
     }
-    if (this.task.state === DownloadTaskState.Paused || this.task.state === DownloadTaskState.Queued) {
-      return $r('app.color.ds_text_body');
-    }
-    return $r('app.color.ds_primary_text');
+    return $r('app.color.ds_text_secondary');
   }
 
   private statusIcon(): string {
     if (this.task.state === DownloadTaskState.Failed) {
-      return 'close';
+      return 'warning';
     }
     if (this.task.state === DownloadTaskState.Completed) {
       return 'check';
@@ -56,208 +62,265 @@ export struct TaskCard {
     if (this.task.state === DownloadTaskState.Queued) {
       return 'cloud';
     }
-    return 'download';
+    return this.task.contentType === 'audio' ? 'play' : 'download';
   }
 
   private hasProgress(): boolean {
-    return this.task.state !== DownloadTaskState.Completed && this.task.state !== DownloadTaskState.Failed &&
-      this.task.state !== DownloadTaskState.Cancelled && this.task.state !== DownloadTaskState.Created &&
-      this.task.state !== DownloadTaskState.Queued;
+    return this.task.state === DownloadTaskState.Downloading || this.task.state === DownloadTaskState.Paused ||
+      this.task.state === DownloadTaskState.Resolving || this.task.state === DownloadTaskState.Merging ||
+      this.task.state === DownloadTaskState.Exporting;
   }
 
   private timeLabel(): string {
     const ms = this.task.time > 0 ? this.task.time : this.task.createdAt;
     const date = new Date(ms);
-    const month = (date.getMonth() + 1).toString();
-    const day = date.getDate().toString();
-    const hour = date.getHours().toString().padStart(2, '0');
-    const minute = date.getMinutes().toString().padStart(2, '0');
-    return month + '月' + day + '日 ' + hour + ':' + minute;
+    return (date.getMonth() + 1).toString() + '月' + date.getDate().toString() + '日';
   }
 
   private progressValue(): number {
     return Math.max(0, Math.min(100, this.task.progress ?? 0));
   }
 
-  private sizeLine(): string {
+  private sizeSummary(): string {
+    if (this.task.totalBytes > 0) {
+      return formatBytes(this.task.totalBytes);
+    }
+    if (this.task.downloadedBytes > 0) {
+      return formatBytes(this.task.downloadedBytes);
+    }
+    return '';
+  }
+
+  private progressMeta(): string {
+    const parts: string[] = [taskStateText(this.task.state)];
+    if (this.task.progress > 0) {
+      parts.push(Math.round(this.progressValue()).toString() + '%');
+    }
+    const size = this.sizeSummary();
+    if (size.length > 0) {
+      parts.push(size);
+    }
+    return parts.join(' · ');
+  }
+
+  private stateLine(): string {
     if (this.task.state === DownloadTaskState.Queued) {
       return '等待当前任务完成后开始';
     }
-    if (this.task.downloadedBytes > 0) {
-      let text = formatBytes(this.task.downloadedBytes);
-      if (this.task.totalBytes > 0) {
-        text += ' / ' + formatBytes(this.task.totalBytes);
-      }
-      if (this.task.state === DownloadTaskState.Downloading && this.task.speedBps > 0) {
-        text += ' · ' + formatSpeed(this.task.speedBps);
-      }
-      return text;
+    if (this.task.state === DownloadTaskState.Failed) {
+      return this.task.error.length > 0 ? this.task.error : '下载失败，可重试';
     }
-    if (this.task.totalBytes > 0) {
-      return '总大小 ' + formatBytes(this.task.totalBytes);
+    if (this.task.state === DownloadTaskState.Completed) {
+      const size = this.sizeSummary();
+      return '已完成' + (size.length > 0 ? ' · ' + size : '') + ' · ' + this.timeLabel();
     }
-    return '等待传输数据';
+    if (this.task.state === DownloadTaskState.Cancelled) {
+      return '已取消';
+    }
+    return taskStateText(this.task.state);
   }
 
-  @Builder
-  actionArea() {
-    Flex({ direction: FlexDirection.Row, wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
-      if (this.isActive() && Capabilities.taskActionAllowed('python', 'pause')) {
-        QButton({ label: '暂停', icon: 'pause', compact: true, primary: false, onPress: () => {
-          this.onPause();
-        } })
-      }
-      if (this.isActive() && Capabilities.taskActionAllowed('python', 'cancel')) {
-        QButton({ label: '取消', icon: 'close', compact: true, primary: false, danger: true, onPress: () => {
-          this.onCancel();
-        } })
-      }
-      if (this.task.state === DownloadTaskState.Queued && Capabilities.taskActionAllowed('python', 'cancelQueued')) {
-        QButton({ label: '取消排队', compact: true, primary: false, danger: true, onPress: () => {
-          this.onCancelQueued();
-        } })
-      }
-      if ((this.task.state === DownloadTaskState.Paused || this.task.state === DownloadTaskState.Failed ||
-        this.task.state === DownloadTaskState.Cancelled) &&
-        Capabilities.taskActionAllowed('python', this.task.state === DownloadTaskState.Paused ? 'resume' : 'retry') &&
-        (this.task.sourceUrl.length > 0 || this.task.parseKey.length > 0)) {
-        QButton({
-          label: this.task.state === DownloadTaskState.Paused ? '继续' : '重试',
-          icon: 'refresh', compact: true, primary: true, onPress: () => {
-            this.onResume();
-          }
-        })
-      }
-      if (this.task.path.length > 0) {
-        QButton({ label: '打开', icon: 'play', compact: true, primary: false, onPress: () => {
-          this.onOpenFile();
-        } })
-        QButton({ label: '另存', icon: 'download', compact: true, primary: false, onPress: () => {
-          this.onSaveAs();
-        } })
-      }
-      QButton({ label: '移除记录', icon: 'trash', compact: true, primary: false, danger: true, onPress: () => {
-        this.onRemove();
-      } })
+  private mainActionIcon(): string {
+    if ((this.task.state === DownloadTaskState.Downloading || this.task.state === DownloadTaskState.Resolving ||
+      this.task.state === DownloadTaskState.Merging || this.task.state === DownloadTaskState.Exporting) &&
+      Capabilities.taskActionAllowed('python', 'pause')) {
+      return 'pause';
     }
-    .margin({ top: 8 })
-    .width('100%')
+    if (this.task.state === DownloadTaskState.Queued && Capabilities.taskActionAllowed('python', 'cancelQueued')) {
+      return 'close';
+    }
+    if (this.canResume()) {
+      return this.task.state === DownloadTaskState.Paused ? 'play' : 'refresh';
+    }
+    if (this.task.state === DownloadTaskState.Completed && this.task.path.length > 0) {
+      return 'play';
+    }
+    return '';
+  }
+
+  private mainActionLabel(): string {
+    const icon = this.mainActionIcon();
+    if (icon === 'pause') {
+      return '暂停下载';
+    }
+    if (icon === 'refresh') {
+      return '重试下载';
+    }
+    if (icon === 'play') {
+      return this.task.state === DownloadTaskState.Completed ? '打开文件' : '继续下载';
+    }
+    if (icon === 'close') {
+      return '取消排队';
+    }
+    return '';
+  }
+
+  private triggerMainAction(): void {
+    const icon = this.mainActionIcon();
+    if (icon === 'pause') {
+      this.onPause();
+    } else if (icon === 'close') {
+      this.onCancelQueued();
+    } else if (icon === 'refresh' || icon === 'play') {
+      if (this.task.state === DownloadTaskState.Completed) {
+        this.onOpenFile();
+      } else {
+        this.onResume();
+      }
+    }
+  }
+
+  private menuItems(): MenuElement[] {
+    const items: MenuElement[] = [];
+    if (this.isActive() && Capabilities.taskActionAllowed('python', 'cancel')) {
+      items.push({ value: '取消下载', action: () => {
+        this.onCancel();
+      } });
+    }
+    if (this.task.state === DownloadTaskState.Queued && Capabilities.taskActionAllowed('python', 'cancelQueued')) {
+      items.push({ value: '取消排队', action: () => {
+        this.onCancelQueued();
+      } });
+    }
+    if (this.task.state === DownloadTaskState.Completed && this.task.path.length > 0) {
+      items.push({ value: '分享', action: () => {
+        this.onShare();
+      } });
+      items.push({ value: '另存为', action: () => {
+        this.onSaveAs();
+      } });
+    }
+    items.push({ value: '移除记录', action: () => {
+      this.onRemove();
+    } });
+    return items;
+  }
+
+  private rowBackground(): ResourceColor {
+    if (this.selected) {
+      return $r('app.color.ds_selected_bg');
+    }
+    if (this.pressed) {
+      return $r('app.color.ds_chip_bg');
+    }
+    return Color.Transparent;
   }
 
   build() {
     Column() {
-      Row({ space: 12 }) {
+      Row({ space: 10 }) {
         if (this.selectMode) {
           Stack() {
             if (this.selected) {
-              AppIcon({ name: 'check', glyphSize: 16, tint: $r('app.color.ds_on_primary') })
+              AppIcon({ name: 'check', glyphSize: 15, tint: $r('app.color.ds_on_primary') })
             }
           }
-          .width(24)
-          .height(24)
-          .borderRadius(12)
-          .backgroundColor(this.selected ? $r('app.color.ds_primary') : $r('app.color.ds_chip_bg'))
-          .border({ width: 1, color: this.selected ? $r('app.color.ds_primary') : $r('app.color.ds_divider') })
+          .width(22)
+          .height(22)
+          .borderRadius(11)
+          .backgroundColor(this.selected ? $r('app.color.ds_primary') : Color.Transparent)
+          .border({ width: 1.5, color: this.selected ? $r('app.color.ds_primary') : $r('app.color.ds_text_body') })
         }
         Stack() {
-          AppIcon({ name: this.statusIcon(), glyphSize: 21, tint: this.statusColor() })
+          AppIcon({
+            name: this.statusIcon(),
+            glyphSize: 20,
+            tint: this.task.state === DownloadTaskState.Failed ? $r('app.color.ds_error_text') : $r('app.color.ds_text_secondary')
+          })
         }
-        .width(44)
-        .height(44)
-        .borderRadius(15)
-        .backgroundColor(this.task.state === DownloadTaskState.Failed ? $r('app.color.ds_error_bg_soft') :
-          (this.isActive() ? $r('app.color.ds_selected_bg') : $r('app.color.ds_chip_bg')))
-        Column({ space: 4 }) {
-          Row({ space: 6 }) {
-            Text(this.task.title.length > 0 ? this.task.title : this.task.filename)
-              .fontSize(Type.small)
-              .fontWeight(FontWeight.Medium)
-              .fontColor($r('app.color.ds_text_primary'))
-              .maxLines(this.compact ? 1 : 2)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .layoutWeight(1)
-            PillTag({
-              text: taskStateText(this.task.state),
-              foreground: this.task.state === DownloadTaskState.Failed ? $r('app.color.ds_error_text') :
-                (this.task.state === DownloadTaskState.Completed ? $r('app.color.ds_success_text') :
-                  (this.isActive() ? $r('app.color.ds_primary_text') : $r('app.color.ds_text_body'))),
-              surfaceColor: this.task.state === DownloadTaskState.Failed ? $r('app.color.ds_error_bg_soft') :
-                (this.isActive() ? $r('app.color.ds_selected_bg') : $r('app.color.ds_chip_bg'))
-            })
-          }
-          .width('100%')
-          if (!this.compact) {
-            Text(this.sizeLine())
+        .width(42)
+        .height(42)
+        .borderRadius(12)
+        .backgroundColor($r('app.color.ds_chip_bg'))
+
+        Column({ space: 3 }) {
+          Text(this.task.title.length > 0 ? this.task.title : this.task.filename)
+            .fontSize(15)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.ds_text_primary'))
+            .maxLines(this.compact ? 1 : 2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .lineHeight(20)
+            .width('100%')
+
+          if (this.hasProgress()) {
+            Row({ space: 6 }) {
+              Progress({ value: this.progressValue(), total: 100, type: ProgressType.Linear })
+                .layoutWeight(1)
+                .height(3)
+                .color(this.task.state === DownloadTaskState.Paused ? $r('app.color.ds_text_body') : $r('app.color.ds_primary'))
+                .backgroundColor($r('app.color.ds_chip_bg'))
+                .style({ strokeWidth: 3, enableSmoothEffect: true })
+              if (this.task.state === DownloadTaskState.Downloading && this.task.speedBps > 0) {
+                Text(formatSpeed(this.task.speedBps))
+                  .fontSize(Type.caption)
+                  .fontColor($r('app.color.ds_text_body'))
+              }
+            }
+            .width('100%')
+            .margin({ top: 4 })
+            Text(this.progressMeta())
               .fontSize(Type.caption)
               .fontColor($r('app.color.ds_text_body'))
-              .width('100%')
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%')
+          } else {
+            Text(this.stateLine())
+              .fontSize(Type.caption)
+              .fontColor(this.task.state === DownloadTaskState.Failed ? $r('app.color.ds_error_text') :
+                (this.task.state === DownloadTaskState.Completed ? $r('app.color.ds_success_text') : $r('app.color.ds_text_body')))
+              .maxLines(this.task.state === DownloadTaskState.Failed ? 2 : 1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .lineHeight(17)
+              .width('100%')
           }
         }
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
-      }
-      .width('100%')
-      if (!this.compact) {
-        if (this.hasProgress()) {
-          Progress({ value: this.progressValue(), total: 100, type: ProgressType.Linear })
-            .width('100%')
-            .height(5)
-            .color(this.task.state === DownloadTaskState.Paused ? $r('app.color.ds_text_muted') : $r('app.color.ds_primary'))
-            .backgroundColor($r('app.color.ds_chip_bg'))
-            .style({ strokeWidth: 5, enableSmoothEffect: true })
-            .margin({ top: 10 })
-            .accessibilityText('下载进度 ' + Math.round(this.progressValue()).toString() + '%')
-          Row() {
-            Text(this.task.progress > 0 ? Math.round(this.progressValue()).toString() + '%' : '准备中')
-              .fontSize(11)
-              .fontWeight(FontWeight.Medium)
-              .fontColor($r('app.color.ds_primary_text'))
-            Blank()
-            Text(this.timeLabel())
-              .fontSize(11)
-              .fontColor($r('app.color.ds_text_muted'))
+
+        if (!this.selectMode && this.mainActionIcon().length > 0) {
+          Stack() {
+            AppIcon({
+              name: this.mainActionIcon(),
+              glyphSize: 18,
+              tint: $r('app.color.ds_text_primary')
+            })
           }
-          .width('100%')
-          .margin({ top: 5 })
-        }
-        if (this.task.state === DownloadTaskState.Failed && this.task.error.length > 0) {
-          Text(this.task.error)
-            .fontSize(11)
-            .fontColor($r('app.color.ds_error_text'))
-            .maxLines(2)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .width('100%')
-            .margin({ top: 8 })
-            .padding(8)
-            .borderRadius(10)
-            .backgroundColor($r('app.color.ds_error_bg_soft'))
-        }
-        if ((this.task.exportPath ?? '').length > 0) {
-          Text('已另存到所选目录')
-            .fontSize(11)
-            .fontColor($r('app.color.ds_success_text'))
-            .width('100%')
-            .margin({ top: 6 })
-        }
-        if (this.task.subs && this.task.subs.length > 0) {
-          Text('字幕 ' + this.task.subs.length.toString() + ' 条')
-            .fontSize(11)
-            .fontColor($r('app.color.ds_text_body'))
-            .width('100%')
-            .margin({ top: 6 })
+          .width(38)
+          .height(38)
+          .borderRadius(19)
+          .backgroundColor($r('app.color.ds_chip_bg'))
+          .onClick(() => {
+            this.triggerMainAction();
+          })
+          .accessibilityText(this.mainActionLabel())
         }
         if (!this.selectMode) {
-          this.actionArea()
+          Stack() {
+            AppIcon({ name: 'more', glyphSize: 18, tint: $r('app.color.ds_text_body') })
+          }
+          .width(28)
+          .height(38)
+          .borderRadius(14)
+          .bindMenu(this.menuItems())
+          .accessibilityText('更多操作')
         }
       }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
     }
     .width('100%')
-    .padding(this.compact ? 12 : 14)
-    .borderRadius(Radius.card)
-    .backgroundColor($r('app.color.ds_card_bg'))
-    .border({ width: 1, color: this.selected ? $r('app.color.ds_primary') : $r('app.color.ds_divider') })
+    .padding({ left: 4, right: 0, top: 11, bottom: 11 })
+    .backgroundColor(this.rowBackground())
+    .border({ width: { bottom: 1 }, color: $r('app.color.ds_divider_soft') })
+    .onTouch((event: TouchEvent) => {
+      if (event.type === TouchType.Down) {
+        this.pressed = true;
+      } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+        this.pressed = false;
+      }
+    })
     .onClick(() => {
       if (this.selectMode) {
         this.onToggleSelect();
@@ -268,5 +331,7 @@ export struct TaskCard {
     .gesture(LongPressGesture({ repeat: false }).onAction(() => {
       this.onLongPress();
     }))
+    .accessibilityText((this.task.title.length > 0 ? this.task.title : this.task.filename) + '，' +
+      taskStateText(this.task.state) + (this.selected ? '，已选中' : ''))
   }
 }

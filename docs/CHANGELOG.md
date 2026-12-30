@@ -1,5 +1,15 @@
 # 更新日志
 
+## 2026-12-30 23:05 · R8.1 UI DESIGN OVERHAUL（商业级界面重构）
+
+- 时间：2026-12-30 23:05（Asia/Shanghai）
+- 修改文件：`entry/src/main/ets/components/navigation/{BottomNav,MiniTaskBar}.ets`、`entry/src/main/ets/components/ui/{Controls,Icon,SettingsWidgets,TaskCard,VideoCard}.ets`、`entry/src/main/ets/design/Tokens.ets`、`entry/src/main/ets/pages/Index.ets`、`entry/src/main/ets/pages/r8/{HomePage,TasksPage,FilesPage,SettingsPage}.ets`、base/dark `color.json`、4 个 `*_active.svg`、`docs/STATE.md`。
+- 设计：四入口悬浮胶囊导航（品牌蓝选中线稿 + 跟手拖拽指示器）；下载首页单一输入面/三快捷入口/真实解析结果；任务页连续列表 + 轻量状态筛选 + 长按多选；文件页真实本地文件连续列表 + 分类/搜索/长按多选 + 底部操作面板 + 临时文件过滤；我的页四分组设置并显示当前值；网盘旧页去除嵌套小卡/emoji/长说明；播放器与图集/合集统一深色覆盖层及 Checkbox。
+- 交互修复：保留解析输入；新增清晰度底部选择面板并接通选择/返回；MiniTaskBar 避免遮挡首页下载按钮（文件/我的显示，首页以导航任务点提示）；危险删除二次确认区分记录与本地文件。
+- 验证：模拟器实拍首页/任务/文件/我的（浅色、深色、OLED、大字号）、清晰度面板、文件操作面板、删除确认、播放器、网盘、任务详情；真实 B 站视频 360P/1080P 下载完成与文件落盘；35 项导航矩阵 21 通过/14 未执行；静态与契约测试、`test_bridge.py` 43、resume policy 37、resume service 43、store 54、r6 20 通过；`test_consistency` 1 项环境依赖错误；冷启动 1.70–1.77s、热启动 0.76s、空闲 RSS 351 MB、CPU 采样 1.9%。
+- 构建：未签名 ARM64 HAP 69,980,720 bytes，SHA-256 `3f88e98103dfeacd9c2203c6bbc86d66368e085e837ccd68d178fa6b892ce492`；`upstream.py verify --hap` 通过。
+- 未完成：`Index.ets` 8760 行（较 R8 8610 未降）；任务详情/部分复杂覆盖层沿用旧卡片风格；Range 中断重启续传、网络切换、横竖屏、真实帧时间/掉帧未完成，详见桌面审查包。
+
 > 记录每次提交的时间（Asia/Shanghai）、修改的文件、实现的功能、对应子功能完成进度与项目总进度（以 [README 移植进度](../README.md#移植进度) / [porting_status.json](porting_status.json) 的权威统计为准）。
 > 子功能完成进度描述该条目对应功能的完成度；总进度描述整个 Harmony-link-downloader 项目在当时的计划实现进度（同时可在括号注明全功能覆盖率/实测验证率）。
 

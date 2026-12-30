@@ -158,7 +158,14 @@ def check_native(archive, platform, expected):
             key = parent + name[len(root):]
             if key not in generated:
                 with files.open(entry) as stream:
-                    actual[key] = hashlib.file_digest(stream, 'sha256').hexdigest()
+                    file_digest = getattr(hashlib, 'file_digest', None)
+                    if file_digest is not None:
+                        actual[key] = file_digest(stream, 'sha256').hexdigest()
+                    else:
+                        digest = hashlib.sha256()
+                        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                            digest.update(chunk)
+                        actual[key] = digest.hexdigest()
 
     scan(archive)
     compare(platform + ' 随包原生文件', expected.items(), actual.items())

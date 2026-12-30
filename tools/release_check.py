@@ -137,8 +137,10 @@ def summary(text):
     packages = re.findall(r'^ok\s', text, re.M)
     if packages:                                            # Go 的
         ran, skipped = re.findall(r'^--- PASS: ', text, re.M), re.findall(r'(.*)\n--- SKIP: ', text)
+        skipped_names = [re.sub(r"^ *[\w.]+:[0-9]+: ", "", x) for x in skipped]
+        skipped_text = reasons(skipped_names)
         return (f'{len(packages)} 个包，实际跑了 {len(ran)} 个测试'
-                + (f'，跳过 {len(skipped)} 个{reasons([re.sub(r"^ *[\w.]+:[0-9]+: ", "", x) for x in skipped])}' if skipped else ''))
+                + (f'，跳过 {len(skipped)} 个{skipped_text}' if skipped else ''))
     return lines[-1][:90] if lines else ''
 
 

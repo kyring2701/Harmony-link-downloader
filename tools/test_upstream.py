@@ -148,7 +148,7 @@ class UpstreamTest(unittest.TestCase):
     def test_01_baseline_unchanged(self):
         r = self.check(verify=True)
         self.assertTrue(r["ok"], r["errors"])
-        self.assertEqual(r["patches"], 3)
+        self.assertEqual(r["patches"], len(upstream.DEFAULT_PATCHES))
         before = self.lock_bytes()
         s = self.sync(dry_run=False)
         self.assertTrue(s["ok"], s)
@@ -416,8 +416,7 @@ class UpstreamTest(unittest.TestCase):
     def test_13_existing_speed_limit_patches_replay(self):
         lock = json.loads(self.lock_path.read_text(encoding="utf-8"))
         targets = {p["target"] for p in lock["patches"]}
-        self.assertEqual(targets, {"app/fastdl.py", "pan/cmd/pan-engine/main.go",
-                                   "pan/internal/queue/manager.go"})
+        self.assertEqual(targets, {p["target"] for p in upstream.DEFAULT_PATCHES})
         tree = upstream.ls_tree(self.upstream_repo, self.base_commit)
         for pe in lock["patches"]:
             pbytes = (self.root / pe["path"]).read_bytes()
@@ -441,7 +440,8 @@ class UpstreamTest(unittest.TestCase):
         self.assertTrue(real["ok"], real)
         lock = json.loads(self.lock_path.read_text(encoding="utf-8"))
         for pe in lock["patches"]:
-            if pe["target"].endswith("fastdl.py"):
+            if pe["target"] not in ("pan/cmd/pan-engine/main.go",
+                                     "pan/internal/queue/manager.go"):
                 self.assertEqual(pe["version"], 1)
             else:
                 self.assertEqual(pe["version"], 2)

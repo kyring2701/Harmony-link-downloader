@@ -41,6 +41,8 @@ DEFAULT_PATCHES = [
      "target": "pan/cmd/pan-engine/main.go"},
     {"id": "queue-ohos-speed-limit", "path": "patches/0003-queue-ohos-speed-limit.patch",
      "target": "pan/internal/queue/manager.go"},
+    {"id": "bridge-download", "path": "patches/0004-bridge-download.patch",
+     "target": "android/app/src/main/python/bridge_download.py"},
 ]
 OHOS_GO_PROTECTED = {
     "pan/cmd/pan-engine/ohos_export.go",
@@ -371,6 +373,9 @@ def verify_patch_entries(root: Path, lock, repo: Path, tree, baseline_hashes):
     patch_entries = lock.get("patches", [])
     if not patch_entries:
         errors.append("lock has no patches")
+    # Several controlled patches may refine the same upstream file. Replay all
+    # patches for a target in lock order and compare the final workspace state.
+    by_target = {}
     for pe in patch_entries:
         rel = pe.get("target")
         ppath = root / pe.get("path", "")
@@ -386,11 +391,18 @@ def verify_patch_entries(root: Path, lock, repo: Path, tree, baseline_hashes):
         if rel not in tree or rel not in baseline_hashes:
             errors.append("patch target absent from upstream baseline: %s" % rel)
             continue
-        base = read_tree_file(repo, tree, rel)
-        try:
-            result = apply_patch_to_content(pbytes, rel, base)
-        except PatchConflict as exc:
-            errors.append("patch conflict replaying %s: %s" % (pe.get("path"), exc))
+        by_target.setdefault(rel, []).append((pe.get("path", ""), pbytes))
+    for rel, entries in by_target.items():
+        result = read_tree_file(repo, tree, rel)
+        replay_ok = True
+        for ppath, pbytes in entries:
+            try:
+                result = apply_patch_to_content(pbytes, rel, result)
+            except PatchConflict as exc:
+                errors.append("patch conflict replaying %s: %s" % (ppath, exc))
+                replay_ok = False
+                break
+        if not replay_ok:
             continue
         ws = root / rel
         if not ws.is_file():

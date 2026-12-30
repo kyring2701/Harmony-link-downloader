@@ -2,12 +2,10 @@ import { DownloadTask, DownloadTaskState } from '../../models/DownloadTask';
 import { PanTaskView } from '../../models/PanModels';
 import { panStatusLabel } from '../../services/PanService';
 import { Capabilities } from '../../services/Capabilities';
-import { Radius, Space, Type } from '../../design/Tokens';
+import { Space, Type } from '../../design/Tokens';
 import { formatBytes, formatSpeed, isTaskActive } from '../../design/Format';
-import { AppCard, EmptyState, PillTag, SectionTitle } from '../../components/ui/Surfaces';
 import { AppIcon } from '../../components/ui/Icon';
-import { FilterTabs, QButton } from '../../components/ui/Controls';
-import { PageHeading } from '../../components/ui/SettingsWidgets';
+import { FilterTabs, QButton, RoundIconButton, SearchField } from '../../components/ui/Controls';
 import { TaskCard } from '../../components/ui/TaskCard';
 
 interface TaskEntry {
@@ -28,6 +26,11 @@ export struct TasksPage {
   @Prop exportError: string = '';
   @Prop panStarting: boolean = false;
   @Prop glassEnabled: boolean = true;
+  @Link selectMode: boolean;
+  @Link selectedIds: string[];
+  @Link searchOpen: boolean;
+  @State filterIndex: number = 0;
+  @State searchText: string = '';
   onOpenTask: (index: number) => void = (index: number) => {};
   onPause: () => void = () => {};
   onCancel: () => void = () => {};
@@ -50,19 +53,24 @@ export struct TasksPage {
   onPanClear: () => void = () => {};
   onOpenSpeed: () => void = () => {};
   onOpenPan: () => void = () => {};
-  @State filterIndex: number = 0;
-  @State selectMode: boolean = false;
-  @State selectedIds: string[] = [];
 
   private entries(): TaskEntry[] {
     const out: TaskEntry[] = [];
+    const q = this.searchText.trim().toLowerCase();
     for (let i = 0; i < this.tasks.length; i++) {
       const t = this.tasks[i];
-      if (this.matches(t)) {
+      if (this.matches(t) && this.textMatches(t.title, t.filename, q)) {
         out.push({ task: t, index: i });
       }
     }
     return out;
+  }
+
+  private textMatches(title: string, filename: string, q: string): boolean {
+    if (q.length === 0) {
+      return true;
+    }
+    return (title ?? '').toLowerCase().indexOf(q) >= 0 || (filename ?? '').toLowerCase().indexOf(q) >= 0;
   }
 
   private matches(t: DownloadTask): boolean {
@@ -70,18 +78,37 @@ export struct TasksPage {
       return t.state !== DownloadTaskState.Cancelled;
     }
     if (this.filterIndex === 1) {
-      return isTaskActive(t.state) || t.state === DownloadTaskState.Queued;
+      return isTaskActive(t.state) || t.state === DownloadTaskState.Queued ||
+        t.state === DownloadTaskState.Paused;
     }
     if (this.filterIndex === 2) {
-      return t.state === DownloadTaskState.Paused;
-    }
-    if (this.filterIndex === 3) {
       return t.state === DownloadTaskState.Completed;
     }
-    if (this.filterIndex === 4) {
+    if (this.filterIndex === 3) {
       return t.state === DownloadTaskState.Failed;
     }
     return true;
+  }
+
+  private visiblePanTasks(): PanTaskView[] {
+    const out: PanTaskView[] = [];
+    const q = this.searchText.trim().toLowerCase();
+    for (let i = 0; i < this.panTasks.length; i++) {
+      const t = this.panTasks[i];
+      if (!this.textMatches(t.name, '', q)) {
+        continue;
+      }
+      if (this.filterIndex === 0 || this.filterIndex === 1) {
+        if (this.filterIndex === 0 || t.status === 'running' || t.status === 'paused') {
+          out.push(t);
+        }
+      } else if (this.filterIndex === 2 && t.status === 'completed') {
+        out.push(t);
+      } else if (this.filterIndex === 3 && t.status === 'failed') {
+        out.push(t);
+      }
+    }
+    return out;
   }
 
   private activeCount(): number {
@@ -167,6 +194,39 @@ export struct TasksPage {
     this.onBatchRemove(ids);
   }
 
+  private taskMenuItems(): MenuElement[] {
+    const items: MenuElement[] = [];
+    if (this.tasks.length > 0 || this.panTasks.length > 0) {
+      items.push({
+        value: this.anyPaused() ? '全部继续' : '全部暂停',
+        action: () => {
+          if (this.anyPaused()) {
+            this.onResumeAll();
+          } else {
+            this.onPauseAll();
+          }
+        }
+      });
+    }
+    items.push({ value: '全局限速', action: () => { this.onOpenSpeed(); } });
+    if (this.tasks.length > 0) {
+      items.push({ value: '清理已结束的任务记录', action: () => { this.onClearTasks(); } });
+    }
+    if (this.panTasks.length > 0 && Capabilities.goCommandSupported('clearCompleted', null)) {
+      items.push({ value: '清理终态任务', action: () => { this.onPanClear(); } });
+    }
+    return items;
+  }
+
+  private panMenuItems(t: PanTaskView): MenuElement[] {
+    const items: MenuElement[] = [];
+    if (t.status === 'failed') {
+      items.push({ value: '重试', action: () => { this.onPanResume(t); } });
+    }
+    items.push({ value: '移除记录', action: () => { this.onPanRemove(t); } });
+    return items;
+  }
+
   private panActiveText(t: PanTaskView): string {
     return t.status === 'running' && t.phase.length > 0 ? t.phase : panStatusLabel(t.status);
   }
@@ -182,9 +242,9 @@ export struct TasksPage {
   }
 
   private panMeta(t: PanTaskView): string {
-    let text = formatBytes(t.downloaded);
-    if (t.size > 0) {
-      text += ' / ' + formatBytes(t.size);
+    let text = this.panActiveText(t);
+    if (t.size > 0 || t.downloaded > 0) {
+      text += ' · ' + formatBytes(t.downloaded) + (t.size > 0 ? ' / ' + formatBytes(t.size) : '');
     }
     if (t.speed > 0) {
       text += ' · ' + formatSpeed(t.speed);
@@ -205,328 +265,373 @@ export struct TasksPage {
     return sec.toString() + ' 秒';
   }
 
-  @Builder
-  summary() {
-    AppCard({ radius: Radius.hero, pad: 16, glass: this.glassEnabled, elevated: true }) {
-      Row() {
-        Column({ space: 4 }) {
-          Text('当前总速度')
-            .fontSize(Type.caption)
-            .fontColor($r('app.color.ds_text_body'))
-          Text(formatSpeed(this.totalSpeed()).length > 0 ? formatSpeed(this.totalSpeed()) : '0 KB/s')
-            .fontSize(26)
-            .fontWeight(FontWeight.Bold)
-            .fontColor($r('app.color.ds_text_primary'))
-        }
-        .alignItems(HorizontalAlign.Start)
-        .layoutWeight(1)
-        Column({ space: 4 }) {
-          Text(this.activeCount().toString() + ' 个活动中')
-            .fontSize(Type.small)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.ds_primary_text'))
-          Text('队列 ' + this.queued.toString())
-            .fontSize(Type.caption)
-            .fontColor($r('app.color.ds_text_body'))
-        }
-        .alignItems(HorizontalAlign.End)
-      }
-      .width('100%')
-      Row({ space: 8 }) {
-        QButton({
-          label: this.anyPaused() ? '全部继续' : '全部暂停',
-          icon: this.anyPaused() ? 'play' : 'pause',
-          compact: true,
-          primary: true,
-          disabled: this.tasks.length === 0 && this.panTasks.length === 0,
-          onPress: () => {
-            if (this.anyPaused()) {
-              this.onResumeAll();
-            } else {
-              this.onPauseAll();
-            }
-          }
-        })
-        QButton({ label: '全局限速', icon: 'settings', compact: true, primary: false, onPress: () => {
-          this.onOpenSpeed();
-        } })
-        Blank()
-        if (this.tasks.length > 0) {
-          Text(this.selectMode ? '完成' : '多选')
-            .fontSize(Type.caption)
-            .fontColor($r('app.color.ds_primary_text'))
-            .padding({ left: 8, right: 2, top: 8, bottom: 8 })
-            .onClick(() => {
-              if (this.selectMode) {
-                this.exitSelect();
-              } else {
-                this.selectMode = true;
-              }
-            })
-        }
-      }
-      .width('100%')
-      .margin({ top: 12 })
-    }
+  private hasAnyVisible(): boolean {
+    return this.entries().length > 0 || this.visiblePanTasks().length > 0 || this.busy || this.panStarting;
   }
 
   @Builder
-  panCard(t: PanTaskView) {
-    Column({ space: 8 }) {
-      Row({ space: 10 }) {
-        Stack() {
-          AppIcon({ name: 'cloud', glyphSize: 18, tint: $r('app.color.ds_primary_text') })
+  header() {
+    Row() {
+      Text('任务')
+        .fontSize(30)
+        .fontWeight(FontWeight.Bold)
+        .fontColor($r('app.color.ds_text_primary'))
+      Blank()
+      RoundIconButton({
+        icon: 'search',
+        plain: true,
+        label: this.searchOpen ? '关闭搜索' : '搜索任务',
+        onPress: () => {
+          this.searchOpen = !this.searchOpen;
+          if (!this.searchOpen) {
+            this.searchText = '';
+          }
         }
-        .width(38)
-        .height(38)
-        .borderRadius(13)
-        .backgroundColor($r('app.color.ds_selected_bg'))
-        Column({ space: 2 }) {
-          Text(t.name.length > 0 ? t.name : '网盘任务')
-            .fontSize(Type.small)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.ds_text_primary'))
-            .maxLines(2)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(this.panMeta(t))
-            .fontSize(11)
-            .fontColor($r('app.color.ds_text_body'))
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-        }
-        .alignItems(HorizontalAlign.Start)
-        .layoutWeight(1)
-        PillTag({
-          text: this.panActiveText(t),
-          foreground: t.status === 'failed' ? $r('app.color.ds_error_text') :
-            (t.status === 'completed' ? $r('app.color.ds_success_text') : $r('app.color.ds_primary_text')),
-          surfaceColor: t.status === 'failed' ? $r('app.color.ds_error_bg_soft') : $r('app.color.ds_selected_bg')
+      })
+      if (this.tasks.length > 0 && !this.searchOpen) {
+        RoundIconButton({
+          icon: this.selectMode ? 'close' : 'check',
+          plain: true,
+          label: this.selectMode ? '退出多选' : '多选任务',
+          onPress: () => {
+            if (this.selectMode) {
+              this.exitSelect();
+            } else {
+              this.selectMode = true;
+              this.selectedIds = [];
+            }
+          }
         })
       }
-      .width('100%')
-      if (t.status !== 'completed' && t.status !== 'failed') {
-        Progress({ value: this.panPercent(t), total: 100, type: ProgressType.Linear })
-          .width('100%')
-          .height(5)
-          .color($r('app.color.ds_primary'))
-          .backgroundColor($r('app.color.ds_chip_bg'))
-          .style({ strokeWidth: 5, enableSmoothEffect: true })
+      if (this.tasks.length > 0 || this.panTasks.length > 0) {
+        RoundIconButton({
+          icon: 'more',
+          plain: true,
+          label: '更多任务操作'
+        })
+          .bindMenu(this.taskMenuItems())
       }
-      if (t.error.length > 0) {
-        Text(t.error)
-          .fontSize(11)
-          .fontColor($r('app.color.ds_error_text'))
-          .width('100%')
-          .maxLines(2)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-      }
-      Row({ space: 8 }) {
-        if (t.status === 'running') {
-          QButton({ label: '暂停', icon: 'pause', compact: true, primary: false, onPress: () => {
-            this.onPanPause(t);
-          } })
-        }
-        if (t.status === 'paused' || t.status === 'failed') {
-          QButton({ label: t.status === 'failed' ? '重试' : '继续', icon: 'play', compact: true, primary: true, onPress: () => {
-            this.onPanResume(t);
-          } })
-        }
-        QButton({ label: '移除', icon: 'trash', compact: true, primary: false, danger: true, onPress: () => {
-          this.onPanRemove(t);
-        } })
-      }
-      .width('100%')
     }
     .width('100%')
-    .padding(14)
-    .borderRadius(Radius.card)
-    .backgroundColor($r('app.color.ds_card_bg'))
-    .border({ width: 1, color: $r('app.color.ds_divider') })
+    .height(52)
+  }
+
+  @Builder
+  statusStrip() {
+    Row({ space: 8 }) {
+      if (this.busy) {
+        LoadingProgress()
+          .width(16)
+          .height(16)
+          .color($r('app.color.ds_primary'))
+        Text(this.activeTitle.length > 0 ? this.activeTitle : '正在下载')
+          .fontSize(Type.caption)
+          .fontColor($r('app.color.ds_text_primary'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+      } else {
+        Text(this.activeCount() > 0 ? '正在下载 ' + this.activeCount().toString() + ' 项' :
+          (this.tasks.length === 0 && this.panTasks.length === 0 ? '' : '当前没有进行中的任务'))
+          .fontSize(Type.caption)
+          .fontColor($r('app.color.ds_text_body'))
+          .layoutWeight(1)
+      }
+      if (this.busy || this.activeCount() > 0) {
+        Text(formatSpeed(this.totalSpeed()))
+          .fontSize(Type.caption)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.ds_primary_text'))
+      }
+      if (this.queued > 0) {
+        Text('等待 ' + this.queued.toString())
+          .fontSize(Type.caption)
+          .fontColor($r('app.color.ds_text_body'))
+      }
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 20 })
+    .padding({ left: 2, right: 2 })
+  }
+
+  @Builder
+  panRow(t: PanTaskView) {
+    Row({ space: 10 }) {
+      Stack() {
+        AppIcon({ name: 'cloud', glyphSize: 18, tint: $r('app.color.ds_text_body') })
+      }
+      .width(42)
+      .height(42)
+      .borderRadius(13)
+      .backgroundColor($r('app.color.ds_chip_bg'))
+
+      Column({ space: 3 }) {
+        Text(t.name.length > 0 ? t.name : '网盘任务')
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.ds_text_primary'))
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (t.status === 'running' || (t.status !== 'completed' && t.status !== 'failed' && t.size > 0)) {
+          Progress({ value: this.panPercent(t), total: 100, type: ProgressType.Linear })
+            .width('100%')
+            .height(3)
+            .color($r('app.color.ds_primary'))
+            .backgroundColor($r('app.color.ds_chip_bg'))
+            .style({ strokeWidth: 3, enableSmoothEffect: true })
+        }
+        Text(this.panMeta(t))
+          .fontSize(Type.caption)
+          .fontColor($r('app.color.ds_text_body'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (t.error.length > 0) {
+          Text(t.error)
+            .fontSize(Type.caption)
+            .fontColor($r('app.color.ds_error_text'))
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+
+      if (t.status === 'running') {
+        RoundIconButton({
+          icon: 'pause',
+          diameter: 38,
+          label: '暂停网盘任务',
+          onPress: () => {
+            this.onPanPause(t);
+          }
+        })
+      } else if (t.status === 'paused') {
+        RoundIconButton({
+          icon: 'play',
+          diameter: 38,
+          label: '继续网盘任务',
+          onPress: () => {
+            this.onPanResume(t);
+          }
+        })
+      } else {
+        RoundIconButton({ icon: 'more', diameter: 38, label: '网盘任务更多操作' })
+          .bindMenu(this.panMenuItems(t))
+      }
+    }
+    .width('100%')
+    .padding({ left: 12, right: 10, top: 12, bottom: 12 })
+    .alignItems(VerticalAlign.Center)
   }
 
   @Builder
   selectionBar() {
-    Row({ space: 8 }) {
-      Column({ space: 1 }) {
-        Text('已选 ' + this.selectedIds.length.toString() + ' 项')
-          .fontSize(Type.small)
-          .fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.ds_text_primary'))
-        Text('长按进入多选')
-          .fontSize(10)
-          .fontColor($r('app.color.ds_text_muted'))
-      }
-      .alignItems(HorizontalAlign.Start)
+    Row({ space: 6 }) {
+      Text('已选 ' + this.selectedIds.length.toString())
+        .fontSize(Type.small)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.ds_text_primary'))
+        .padding({ left: 8, right: 4 })
       Blank()
       QButton({ label: '全选', compact: true, primary: false, onPress: () => {
         this.selectAllVisible();
       } })
-      QButton({ label: '暂停', icon: 'pause', compact: true, primary: false, disabled: this.selectedIds.length === 0, onPress: () => {
-        this.onBatchPause(this.selectedIds);
-      } })
-      QButton({ label: '继续', icon: 'play', compact: true, primary: false, disabled: this.selectedIds.length === 0, onPress: () => {
-        this.onBatchResume(this.selectedIds);
-      } })
-      QButton({ label: '删除', icon: 'trash', compact: true, primary: false, danger: true, disabled: this.selectedIds.length === 0, onPress: () => {
-        this.removeSelected();
-      } })
+      QButton({ label: '暂停', icon: 'pause', compact: true, primary: false,
+        disabled: this.selectedIds.length === 0, onPress: () => {
+          this.onBatchPause(this.selectedIds);
+        } })
+      QButton({ label: '继续', icon: 'play', compact: true, primary: false,
+        disabled: this.selectedIds.length === 0, onPress: () => {
+          this.onBatchResume(this.selectedIds);
+        } })
+      QButton({ label: '删除', icon: 'trash', compact: true, primary: false, danger: true,
+        disabled: this.selectedIds.length === 0, onPress: () => {
+          this.removeSelected();
+        } })
     }
-    .width('100%')
-    .padding({ left: 16, right: 16, top: 10, bottom: 12 })
-    .backgroundColor($r('app.color.ds_surface_elevated'))
+    .width('92%')
+    .padding({ left: 14, right: 10, top: 8, bottom: 8 })
+    .borderRadius(28)
+    .backgroundColor($r('app.color.ds_glass_tint'))
     .backgroundBlurStyle(this.glassEnabled ? BlurStyle.Thin : BlurStyle.NONE)
-    .border({ width: { top: 1 }, color: $r('app.color.ds_glass_stroke') })
-    .shadow({ radius: 24, color: $r('app.color.ds_shadow'), offsetX: 0, offsetY: -6 })
+    .border({ width: 1, color: $r('app.color.ds_glass_stroke') })
+    .shadow({ radius: 20, color: $r('app.color.ds_shadow'), offsetX: 0, offsetY: 4 })
+    .margin({ bottom: 18 })
   }
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
       Scroll() {
-        Column({ space: 16 }) {
-          PageHeading({ title: '任务', subtitle: '速度、进度与队列，一眼掌握' })
-          this.summary()
-          if (this.busy) {
-            AppCard({ radius: 18, pad: 12, accent: true }) {
-              Row({ space: 10 }) {
-                LoadingProgress().width(18).height(18).color($r('app.color.ds_primary'))
-                Column({ space: 2 }) {
-                  Text('正在下载：' + (this.activeTitle.length > 0 ? this.activeTitle : '任务'))
-                    .fontSize(Type.caption)
-                    .fontColor($r('app.color.ds_text_primary'))
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  Text('可在任务卡片中暂停或取消，离开页面不会中断任务')
-                    .fontSize(11)
-                    .fontColor($r('app.color.ds_text_body'))
-                }
-                .layoutWeight(1)
-                .alignItems(HorizontalAlign.Start)
-              }
-              .width('100%')
-            }
+        Column({ space: 12 }) {
+          this.header()
+          if (this.searchOpen) {
+            SearchField({ value: $searchText, placeholder: '搜索任务名称' })
+          }
+          if (this.tasks.length > 0 || this.panTasks.length > 0) {
+            this.statusStrip()
           }
           if (this.parsing) {
-            Text('正在解析新链接…后台下载不受影响')
-              .fontSize(11)
-              .fontColor($r('app.color.ds_primary_text'))
-              .width('100%')
-              .padding(10)
-              .borderRadius(12)
-              .backgroundColor($r('app.color.ds_selected_bg'))
+            Row({ space: 8 }) {
+              LoadingProgress().width(16).height(16).color($r('app.color.ds_primary'))
+              Text('正在解析新链接，后台下载不受影响')
+                .fontSize(Type.caption)
+                .fontColor($r('app.color.ds_text_body'))
+            }
+            .width('100%')
+            .padding({ left: 2 })
           }
           if (this.exportMessage.length > 0) {
             Text(this.exportMessage)
-              .fontSize(11)
+              .fontSize(Type.caption)
               .fontColor($r('app.color.ds_success_text'))
               .width('100%')
           }
           if (this.exportError.length > 0) {
             Text(this.exportError)
-              .fontSize(11)
+              .fontSize(Type.caption)
               .fontColor($r('app.color.ds_error_text'))
               .width('100%')
           }
+
           FilterTabs({
-            selected: this.filterIndex,
-            labels: ['全部', '下载中', '已暂停', '已完成', '失败'],
+            selected: $filterIndex,
+            labels: ['全部', '进行中', '已完成', '失败'],
             onChange: (index: number) => { this.filterIndex = index; }
           })
+
           if (this.entries().length > 0) {
-            ForEach(this.entries(), (entry: TaskEntry) => {
-              TaskCard({
-                task: entry.task,
-                activeTaskId: this.activeTaskId,
-                busy: this.busy,
-                selectMode: this.selectMode,
-                selected: this.isSelected(entry.task.id),
-                onOpen: () => {
-                  this.onOpenTask(entry.index);
-                },
-                onLongPress: () => {
-                  this.enterSelect(entry.task.id);
-                },
-                onToggleSelect: () => {
-                  this.toggleSelect(entry.task.id);
-                },
-                onPause: () => {
-                  this.onPause();
-                },
-                onCancel: () => {
-                  this.onCancel();
-                },
-                onCancelQueued: () => {
-                  this.onCancelQueuedTask(entry.task);
-                },
-                onResume: () => {
-                  this.onResumeTask(entry.task);
-                },
-                onOpenFile: () => {
-                  this.onOpenFile(entry.task);
-                },
-                onShare: () => {
-                  this.onShareTask(entry.task);
-                },
-                onSaveAs: () => {
-                  this.onSaveAs(entry.task);
-                },
-                onRemove: () => {
-                  this.onRemoveTask(entry.task);
-                }
-              })
-            }, (entry: TaskEntry) => entry.task.id + '|' + entry.task.state + '|' +
-              entry.task.downloadedBytes.toString() + '|' + entry.task.totalBytes.toString() + '|' +
-              entry.task.speedBps.toString() + '|' + entry.task.status + '|' + entry.task.error)
-          } else if (this.panTasks.length === 0 && !this.busy) {
-            EmptyState({
-              icon: 'tasks',
-              title: '还没有下载任务',
-              description: '在首页解析链接后选择清晰度，任务会出现在这里并持续在后台下载。',
-              actionText: '去看看网盘',
-              onAction: () => {
-                this.onOpenPan();
-              }
-            })
-          }
-          if (this.panTasks.length > 0 || this.panStarting) {
-            Row() {
-              SectionTitle({ title: '网盘与磁力', caption: this.panTasks.length.toString() + ' 个任务' })
-              if (Capabilities.goCommandSupported('clearCompleted', null)) {
-                Text('清理终态')
-                  .fontSize(11)
-                  .fontColor($r('app.color.ds_text_body'))
-                  .padding(6)
-                  .onClick(() => {
-                    this.onPanClear();
+            Column() {
+              ForEach(this.entries(), (entry: TaskEntry) => {
+                Column() {
+                  TaskCard({
+                    task: entry.task,
+                    activeTaskId: this.activeTaskId,
+                    busy: this.busy,
+                    selectMode: this.selectMode,
+                    selected: this.isSelected(entry.task.id),
+                    onOpen: () => {
+                      this.onOpenTask(entry.index);
+                    },
+                    onLongPress: () => {
+                      this.enterSelect(entry.task.id);
+                    },
+                    onToggleSelect: () => {
+                      this.toggleSelect(entry.task.id);
+                    },
+                    onPause: () => {
+                      this.onPause();
+                    },
+                    onCancel: () => {
+                      this.onCancel();
+                    },
+                    onCancelQueued: () => {
+                      this.onCancelQueuedTask(entry.task);
+                    },
+                    onResume: () => {
+                      this.onResumeTask(entry.task);
+                    },
+                    onOpenFile: () => {
+                      this.onOpenFile(entry.task);
+                    },
+                    onShare: () => {
+                      this.onShareTask(entry.task);
+                    },
+                    onSaveAs: () => {
+                      this.onSaveAs(entry.task);
+                    },
+                    onRemove: () => {
+                      this.onRemoveTask(entry.task);
+                    }
                   })
-              }
+                  Divider()
+                    .strokeWidth(0.5)
+                    .color($r('app.color.ds_divider_soft'))
+                    .margin({ left: 54, right: 4 })
+                }
+              }, (entry: TaskEntry) => entry.task.id)
             }
             .width('100%')
-            ForEach(this.panTasks, (t: PanTaskView) => {
-              this.panCard(t)
-            }, (t: PanTaskView) => t.id + '|' + t.status + '|' + t.phase + '|' +
-              t.downloaded.toString() + '|' + t.speed.toString() + '|' + t.error)
+            .padding({ left: 4, right: 4 })
+            .borderRadius(20)
+            .backgroundColor($r('app.color.ds_card_bg'))
           }
-          if (this.tasks.length > 0 || this.panTasks.length > 0) {
-            AppCard({ radius: 18, pad: 12 }) {
-              Row({ space: 10 }) {
-                AppIcon({ name: 'more', glyphSize: 17, tint: $r('app.color.ds_text_body') })
-                Text('移除任务记录不会删除已下载的文件或另存副本；进行中的任务需先暂停或取消。')
-                  .fontSize(11)
+
+          if (this.panTasks.length > 0 || this.panStarting) {
+            if (this.visiblePanTasks().length > 0 || this.entries().length > 0) {
+              Row() {
+                Text('网盘与磁力')
+                  .fontSize(13)
+                  .fontWeight(FontWeight.Medium)
                   .fontColor($r('app.color.ds_text_body'))
-                  .lineHeight(16)
-                  .layoutWeight(1)
+                Blank()
+                if (this.panStarting) {
+                  LoadingProgress().width(16).height(16).color($r('app.color.ds_primary'))
+                }
               }
               .width('100%')
-              .alignItems(VerticalAlign.Top)
+              .padding({ left: 4, right: 4, top: 4 })
             }
-            QButton({ label: '清理已结束的任务记录', primary: false, compact: true, onPress: () => {
-              this.onClearTasks();
-            } })
+            if (this.visiblePanTasks().length > 0) {
+              Column() {
+                ForEach(this.visiblePanTasks(), (t: PanTaskView) => {
+                  Column() {
+                    this.panRow(t)
+                    Divider()
+                      .strokeWidth(0.5)
+                      .color($r('app.color.ds_divider_soft'))
+                      .margin({ left: 54, right: 4 })
+                  }
+                }, (t: PanTaskView) => t.id)
+              }
+              .width('100%')
+              .padding({ left: 4, right: 4 })
+              .borderRadius(20)
+              .backgroundColor($r('app.color.ds_card_bg'))
+            }
           }
-          Column().height(112)
+
+          if (!this.hasAnyVisible() && !this.parsing) {
+            if (this.searchText.trim().length > 0) {
+              Column({ space: 6 }) {
+                AppIcon({ name: 'search', glyphSize: 28, tint: $r('app.color.ds_text_muted') })
+                Text('没有找到相关任务')
+                  .fontSize(Type.small)
+                  .fontColor($r('app.color.ds_text_body'))
+              }
+              .width('100%')
+              .padding({ top: 56, bottom: 40 })
+            } else if (this.tasks.length === 0 && this.panTasks.length === 0) {
+              Column({ space: 8 }) {
+                AppIcon({ name: 'tasks', glyphSize: 34, tint: $r('app.color.ds_text_muted') })
+                Text('还没有下载任务')
+                  .fontSize(16)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor($r('app.color.ds_text_primary'))
+                Text('在下载页粘贴链接，解析后即可开始下载')
+                  .fontSize(Type.caption)
+                  .fontColor($r('app.color.ds_text_body'))
+              }
+              .width('100%')
+              .padding({ top: 72, bottom: 40 })
+            } else {
+              Column({ space: 6 }) {
+                AppIcon({ name: 'tasks', glyphSize: 28, tint: $r('app.color.ds_text_muted') })
+                Text('这个分类下暂无任务')
+                  .fontSize(Type.small)
+                  .fontColor($r('app.color.ds_text_body'))
+              }
+              .width('100%')
+              .padding({ top: 56, bottom: 40 })
+            }
+          }
+          if (this.selectMode) {
+            Column().height(112)
+          } else {
+            Column().height(158)
+          }
         }
         .width('100%')
-        .padding({ left: Space.page, right: Space.page, top: 14 })
+        .padding({ left: Space.page, right: Space.page, top: 6 })
       }
       .width('100%')
       .height('100%')

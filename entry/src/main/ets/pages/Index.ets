@@ -14,6 +14,7 @@ import { Capabilities, codecOptionLabel, audioQualityOptionLabel } from '../serv
 import { FileCatalog } from '../services/FileCatalog';
 import { FileItem } from '../models/FileItem';
 import { BottomNav, AmbientWash } from '../components/navigation/BottomNav';
+import { MiniTaskBar } from '../components/navigation/MiniTaskBar';
 import { HomePage } from './r8/HomePage';
 import { TasksPage } from './r8/TasksPage';
 import { TaskDetailPage } from './r8/TaskDetailPage';
@@ -23,6 +24,7 @@ import { FavoritesPage } from './r8/FavoritesPage';
 import { SettingsPage } from './r8/SettingsPage';
 import { MediaToolsPage } from './r8/MediaToolsPage';
 import { SubPageHeader } from '../components/ui/SettingsWidgets';
+import { AppIcon } from '../components/ui/Icon';
 
 import {
   OptionItem,
@@ -332,6 +334,12 @@ struct Index {
   @State selectedTaskId: string = '';
   @State historySelectMode: boolean = false;
   @State historySelectedKeys: string[] = [];
+  @State taskSelectMode: boolean = false;
+  @State taskSelectedIds: string[] = [];
+  @State taskSearchOpen: boolean = false;
+  @State fileSelectMode: boolean = false;
+  @State fileSelectedPaths: string[] = [];
+  @State fileSearchOpen: boolean = false;
   @State pageReturn: string = 'home';
   @State returnSection: string = '';
   private panAutoPausedByNetwork: boolean = false;
@@ -750,6 +758,24 @@ struct Index {
       this.historySelectedKeys = [];
       return true;
     }
+    if (this.page === 'tasks' && this.taskSelectMode) {
+      this.taskSelectMode = false;
+      this.taskSelectedIds = [];
+      return true;
+    }
+    if (this.page === 'tasks' && this.taskSearchOpen) {
+      this.taskSearchOpen = false;
+      return true;
+    }
+    if (this.page === 'files' && this.fileSelectMode) {
+      this.fileSelectMode = false;
+      this.fileSelectedPaths = [];
+      return true;
+    }
+    if (this.page === 'files' && this.fileSearchOpen) {
+      this.fileSearchOpen = false;
+      return true;
+    }
     if (this.page === 'files' && this.expandedFilePath.length > 0) {
       this.expandedFilePath = '';
       return true;
@@ -814,6 +840,12 @@ struct Index {
 
   private goTab(target: string): void {
     const dest = target === 'me' ? 'settings' : target;
+    this.taskSelectMode = false;
+    this.taskSelectedIds = [];
+    this.taskSearchOpen = false;
+    this.fileSelectMode = false;
+    this.fileSelectedPaths = [];
+    this.fileSearchOpen = false;
     if (dest === 'settings') {
       this.settingsSection = '';
     }
@@ -846,8 +878,26 @@ struct Index {
     return 'home';
   }
 
+  private hasRunningTransfer(): boolean {
+    for (let i = 0; i < this.tasks.length; i++) {
+      const st = this.tasks[i].state;
+      if (st === DownloadTaskState.Downloading || st === DownloadTaskState.Resolving ||
+        st === DownloadTaskState.Merging || st === DownloadTaskState.Exporting) {
+        return true;
+      }
+    }
+    for (let i = 0; i < this.panTasks.length; i++) {
+      if (this.panTasks[i].status === 'running') {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private openHomeTarget(target: string): void {
-    if (target === 'pan') {
+    if (target === 'tasks') {
+      this.goTab('tasks');
+    } else if (target === 'pan') {
       this.pageReturn = 'home';
       this.returnSection = '';
       this.page = 'pan';
@@ -1191,8 +1241,6 @@ struct Index {
           '已加入下载队列';
         this.autoQueue = false;
       } else if (this.cards.length > 0) {
-        // 解析成功后清空输入框；解析结果卡片自身带来源 URL，后续粘贴不会与旧链接拼接。
-        this.url = '';
         this.status = blocked > 0 ?
           ('解析成功，但有 ' + blocked.toString() + ' 个内容没有可用音频流，未自动回退为完整视频；请手动选择格式或关闭仅音频') :
           (total > 1 ? ('批量解析完成：成功 ' + okCount + ' / ' + total + ' 个链接，共 ' +
@@ -5825,9 +5873,9 @@ struct Index {
       }
 
       Column({ space: 8 }) {
-        Text('分享 / 磁力 / 种子')
-          .fontSize(14)
-          .fontWeight(FontWeight.Medium)
+        Text('分享链接')
+          .fontSize(17)
+          .fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.ds_text_primary'))
           .width('100%')
         TextInput({ text: this.panLinkInput, placeholder: this.panSharePlaceholder() })
@@ -5863,31 +5911,16 @@ struct Index {
             })
         }
         .width('100%')
-        Row({ space: 8 }) {
-          Button('选择本地 .torrent 种子')
-            .height(36)
-            .fontSize(12)
-            .layoutWeight(1)
-            .backgroundColor($r('app.color.ds_selected_bg'))
-            .fontColor($r('app.color.ds_primary_text'))
-            .enabled(!this.panLoading && !this.panAdding)
-            .onClick(() => {
-              this.pickTorrentFile();
-            })
-          Button('打开磁力任务')
-            .height(36)
-            .fontSize(12)
-            .backgroundColor($r('app.color.ds_chip_bg'))
-            .fontColor($r('app.color.ds_text_secondary'))
-            .onClick(() => {
-              this.panDetectFromInput();
-            })
-        }
-        .width('100%')
-        Text('本地种子通过系统文件选择器读取后交给内置 BT 解析组件处理，可勾选文件后加入统一下载任务。')
-          .fontSize(10)
-          .fontColor($r('app.color.ds_text_muted'))
+        Button('选择本地 .torrent 种子')
+          .height(38)
+          .fontSize(12)
           .width('100%')
+          .backgroundColor($r('app.color.ds_chip_bg'))
+          .fontColor($r('app.color.ds_text_secondary'))
+          .enabled(!this.panLoading && !this.panAdding)
+          .onClick(() => {
+            this.pickTorrentFile();
+          })
         if (this.panDetected.length > 1) {
           ForEach(this.panDetected, (link: PanShareLink) => {
             Row({ space: 8 }) {
@@ -6047,16 +6080,20 @@ struct Index {
           }
           ForEach(this.panRows, (row: PanRow) => {
             Row({ space: 8 }) {
-              Text(this.isPanEntrySelected(row.entry.id) ? '☑' : '☐')
-                .fontSize(20)
-                .fontColor(this.isPanEntrySelected(row.entry.id) ? $r('app.color.ds_primary') : $r('app.color.ds_text_muted'))
-                .padding(4)
-                .onClick(() => {
-                  this.togglePanEntry(row.entry.id);
+              Checkbox()
+                .select(this.isPanEntrySelected(row.entry.id))
+                .selectedColor($r('app.color.ds_primary'))
+                .width(22)
+                .height(22)
+                .onChange((value: boolean) => {
+                  if (value !== this.isPanEntrySelected(row.entry.id)) {
+                    this.togglePanEntry(row.entry.id);
+                  }
                 })
+              AppIcon({ name: row.entry.isDir ? 'folder' : 'files', glyphSize: 18 })
               Column({ space: 2 }) {
                 Text((row.entry.isDir ? (this.isPanExpanded(row.entry.id) ? '▾ ' : '▸ ') : '') +
-                  (row.entry.isDir ? '📁 ' : '📄 ') + row.entry.name)
+                  row.entry.name)
                   .fontSize(13)
                   .fontColor($r('app.color.ds_text_primary'))
                   .width('100%')
@@ -6087,9 +6124,7 @@ struct Index {
               }
             }
             .width('100%')
-            .padding(8)
-            .borderRadius(8)
-            .backgroundColor($r('app.color.ds_page_bg'))
+            .padding({ top: 10, bottom: 10, left: 2, right: 2 })
           }, (row: PanRow) => this.panSessionId + row.entry.id + row.depth + (this.isPanExpanded(row.entry.id) ? '1' : '0') + (this.isPanEntrySelected(row.entry.id) ? '1' : '0'))
           Button(this.panAdding ? '正在加入下载任务…' : this.panSelectedCountLabel())
             .height(40)
@@ -6180,9 +6215,9 @@ struct Index {
           .backgroundColor($r('app.color.ds_card_bg'))
         }
         Row({ space: 8 }) {
-          Text('账号与登录（含网页登录）')
-            .fontSize(14)
-            .fontWeight(FontWeight.Medium)
+          Text('账号管理')
+            .fontSize(17)
+            .fontWeight(FontWeight.Bold)
             .fontColor($r('app.color.ds_text_primary'))
             .layoutWeight(1)
           Button('刷新账号')
@@ -6202,10 +6237,6 @@ struct Index {
             .fontColor($r('app.color.ds_primary_text'))
             .width('100%')
         }
-        Text(Capabilities.providerLoginSummary())
-          .fontSize(10)
-          .fontColor($r('app.color.ds_text_muted'))
-          .width('100%')
         ForEach(this.visiblePanAccounts(), (a: PanAccount) => {
           Column({ space: 4 }) {
             Row({ space: 8 }) {
@@ -6220,12 +6251,6 @@ struct Index {
                   .fontSize(11)
                   .fontColor(a.loggedIn && !a.expired ? $r('app.color.ds_success_text') : $r('app.color.ds_text_muted'))
                   .width('100%')
-                if (a.note.length > 0) {
-                  Text(a.note)
-                    .fontSize(10)
-                    .fontColor($r('app.color.ds_text_tertiary'))
-                    .width('100%')
-                }
               }
               .layoutWeight(1)
               if (a.canLogin) {
@@ -6287,9 +6312,7 @@ struct Index {
             }
           }
           .width('100%')
-          .padding(8)
-          .borderRadius(8)
-          .backgroundColor($r('app.color.ds_page_bg'))
+          .padding({ top: 10, bottom: 10 })
         }, (a: PanAccount) => a.provider + a.loggedIn + a.expired + a.checked + this.panIsQrFor(a.provider) + this.panQrState)
       }
       .width('100%')
@@ -7506,7 +7529,7 @@ struct Index {
                 }
               },
               onSelectOption: (cardIndex: number, optIndex: number) => {
-                this.selectOption(cardIndex, optIndex);
+                this.optionCard = cardIndex;
               },
               onOpenGallery: (cardIndex: number) => {
                 this.openGallery(cardIndex);
@@ -7546,6 +7569,9 @@ struct Index {
               },
               onOpenTask: (index: number) => {
                 this.openTaskDetail(index);
+              },
+              onClearResults: () => {
+                this.newSession();
               }
             }
           })
@@ -7564,6 +7590,9 @@ struct Index {
             exportError: '',
             panStarting: this.panStarting,
             glassEnabled: true,
+            selectMode: $taskSelectMode,
+            selectedIds: $taskSelectedIds,
+            searchOpen: $taskSearchOpen,
             onOpenTask: (index: number) => {
               this.openTaskDetail(index);
             },
@@ -7652,6 +7681,9 @@ struct Index {
             scanning: this.fileScanning,
             glassEnabled: true,
             expandedPath: $expandedFilePath,
+            selectMode: $fileSelectMode,
+            selectedPaths: $fileSelectedPaths,
+            searchOpen: $fileSearchOpen,
             onOpenFile: (file: FileItem) => {
               this.openMediaFile(file);
             },
@@ -7668,7 +7700,10 @@ struct Index {
               this.refreshFiles();
             },
             onOpenHistory: () => {
-              this.openHistoryFromFiles();
+              this.pageReturn = 'settings';
+              this.returnSection = '';
+              this.page = 'history';
+              this.loadHistory();
             },
             onOpenStorage: () => {
               this.openSettingsFromFiles('storage');
@@ -7808,6 +7843,7 @@ struct Index {
             saveDir: this.saveDir,
             fileCount: this.fileItems.length,
             totalBytes: this.fileTotalBytes(),
+            panLoggedCount: this.panAccounts.filter((a: PanAccount): boolean => a.loggedIn).length,
             biliLoggedIn: this.biliLoggedIn,
             biliName: this.biliName,
             biliVip: this.biliVip,
@@ -7892,6 +7928,14 @@ struct Index {
               this.pageReturn = 'settings';
               this.returnSection = this.settingsSection;
               this.page = 'favorites';
+            },
+            onOpenHistory: () => {
+              this.openHistoryFromFiles();
+            },
+            onOpenPanAccounts: () => {
+              this.pageReturn = 'settings';
+              this.returnSection = '';
+              this.page = 'pan';
             },
             onStartQr: () => {
               this.startBiliQr();
@@ -7991,17 +8035,41 @@ struct Index {
       .backgroundColor(Color.Transparent)
 
       if (this.selectedTaskId.length === 0 && this.optionCard < 0 &&
+        !(this.page === 'tasks' && this.taskSelectMode) &&
+        !(this.page === 'files' && this.fileSelectMode) &&
+        this.expandedFilePath.length === 0 &&
         (this.page === 'home' || this.page === 'tasks' || this.page === 'files' ||
         (this.page === 'settings' && this.settingsSection.length === 0))) {
         Stack({ alignContent: Alignment.Bottom }) {
-          BottomNav({
-            active: this.activeTab(),
-            glassEnabled: true,
-            onSelect: (key: string) => {
-              this.goTab(key);
+          Column() {
+            if (this.page !== 'tasks' &&
+              (this.activeTab() === 'files' || this.activeTab() === 'me') && this.hasRunningTransfer()) {
+              MiniTaskBar({
+                tasks: this.tasks,
+                panTasks: this.panTasks,
+                glassEnabled: true,
+                onOpenTasks: () => {
+                  this.goTab('tasks');
+                },
+                onPause: () => {
+                  if (this.busy) {
+                    this.pauseTask();
+                  }
+                }
+              })
+                .margin({ left: 16, right: 16, bottom: 8 })
             }
-          })
-            .margin({ left: 16, right: 16, bottom: 6 })
+            BottomNav({
+              active: this.activeTab(),
+              glassEnabled: true,
+              hasActiveTask: this.hasRunningTransfer(),
+              onSelect: (key: string) => {
+                this.goTab(key);
+              }
+            })
+              .margin({ left: 16, right: 16, bottom: 6 })
+          }
+          .width('100%')
         }
         .width('100%')
         .height('100%')
@@ -8023,41 +8091,115 @@ struct Index {
       }
 
       if (this.playingUri.length > 0) {
-        Column({ space: 10 }) {
+        Column({ space: 14 }) {
           Row({ space: 8 }) {
             Text(this.playingTitle)
-              .fontSize(15)
-              .fontWeight(FontWeight.Medium)
-              .fontColor($r('app.color.ds_on_primary'))
+              .fontSize(17)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Color.White)
               .layoutWeight(1)
-              .maxLines(2)
-            Button('关闭播放')
-              .height(34)
-              .fontSize(12)
-              .backgroundColor($r('app.color.ds_card_bg'))
-              .fontColor($r('app.color.ds_text_primary'))
-              .onClick(() => {
-                this.playingUri = '';
-                this.playingTitle = '';
-              })
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text('关闭')
+              .fontSize(13)
+              .fontColor(Color.White)
+              .textAlign(TextAlign.Center)
+              .width(56)
+            .height(38)
+            .borderRadius(19)
+            .backgroundColor('#26FFFFFF')
+            .onClick(() => {
+              this.playingUri = '';
+              this.playingTitle = '';
+            })
+            .accessibilityText('关闭播放')
           }
           .width('100%')
           Video({ src: this.playingUri })
             .width('100%')
-            .height(240)
+            .layoutWeight(1)
             .controls(true)
             .autoPlay(true)
             .objectFit(ImageFit.Contain)
             .backgroundColor(Color.Black)
-          Text('正在播放沙箱文件')
-            .fontSize(11)
-            .fontColor($r('app.color.ds_text_disabled'))
-            .width('100%')
         }
         .width('100%')
         .height('100%')
-        .padding({ left: 16, right: 16, top: 64, bottom: 16 })
-        .backgroundColor($r('app.color.ds_scrim'))
+        .padding({ left: 18, right: 18, top: 58, bottom: 30 })
+        .backgroundColor('#111216')
+      }
+
+      if (this.optionCard >= 0 && this.optionCard < this.cards.length) {
+        Stack({ alignContent: Alignment.Bottom }) {
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor($r('app.color.ds_scrim'))
+            .opacity(0.32)
+            .onClick(() => {
+              this.optionCard = -1;
+            })
+          Column({ space: 12 }) {
+            Row() {
+              Text('清晰度与格式')
+                .fontSize(18)
+                .fontWeight(FontWeight.Bold)
+                .fontColor($r('app.color.ds_text_primary'))
+              Blank()
+              Text('完成')
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.ds_primary'))
+                .padding({ left: 14, top: 8, bottom: 8 })
+                .onClick(() => {
+                  this.optionCard = -1;
+                })
+            }
+            .width('100%')
+            Scroll() {
+              Column({ space: 4 }) {
+                ForEach(this.cards[this.optionCard].options ?? [], (opt: OptionItem, idx: number) => {
+                  Row({ space: 10 }) {
+                    Text(formatOptionLabel(opt, idx))
+                      .fontSize(14)
+                      .fontWeight((this.selIndices[this.optionCard] ?? 0) === idx ?
+                        FontWeight.Bold : FontWeight.Regular)
+                      .fontColor((this.selIndices[this.optionCard] ?? 0) === idx ?
+                        $r('app.color.ds_primary_text') : $r('app.color.ds_text_primary'))
+                      .layoutWeight(1)
+                      .maxLines(2)
+                    if ((this.selIndices[this.optionCard] ?? 0) === idx) {
+                      AppIcon({ name: 'check', glyphSize: 17, tint: $r('app.color.ds_primary') })
+                    }
+                  }
+                  .width('100%')
+                  .constraintSize({ minHeight: 52 })
+                  .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                  .borderRadius(14)
+                  .backgroundColor((this.selIndices[this.optionCard] ?? 0) === idx ?
+                    $r('app.color.ds_selected_bg') : Color.Transparent)
+                  .onClick(() => {
+                    this.selectOption(this.optionCard, idx);
+                    this.optionCard = -1;
+                  })
+                  .accessibilityText(formatOptionLabel(opt, idx) +
+                    ((this.selIndices[this.optionCard] ?? 0) === idx ? '，已选中' : ''))
+                }, (opt: OptionItem, idx: number) => (opt.choice ?? opt.label ?? idx.toString()) + '_' + idx.toString())
+              }
+              .width('100%')
+            }
+            .width('100%')
+            .constraintSize({ maxHeight: 520 })
+            .scrollBar(BarState.Off)
+            .edgeEffect(EdgeEffect.Spring)
+          }
+          .width('100%')
+          .padding({ left: 20, right: 20, top: 22, bottom: 30 })
+          .backgroundColor($r('app.color.ds_card_bg'))
+          .borderRadius({ topLeft: 28, topRight: 28 })
+        }
+        .width('100%')
+        .height('100%')
       }
 
       if (this.galleryOpen) {
@@ -8090,11 +8232,16 @@ struct Index {
             ForEach(this.cards[this.galleryCard]?.vd_gallery ?? [], (item: GalleryImage, index: number) => {
               ListItem() {
                 Row({ space: 8 }) {
-                  Text(this.galleryPicked.indexOf(index) >= 0 ? '☑' : '☐')
-                    .fontSize(20)
-                    .fontColor(this.galleryPicked.indexOf(index) >= 0 ?
-                      $r('app.color.ds_primary') : $r('app.color.ds_text_muted'))
-                    .padding(4)
+                  Checkbox()
+                    .select(this.galleryPicked.indexOf(index) >= 0)
+                    .selectedColor($r('app.color.ds_primary'))
+                    .width(22)
+                    .height(22)
+                    .onChange((value: boolean) => {
+                      if (value !== (this.galleryPicked.indexOf(index) >= 0)) {
+                        this.toggleGalleryImage(index);
+                      }
+                    })
                   Image(item.thumb)
                     .width(64)
                     .height(64)
@@ -8199,12 +8346,15 @@ struct Index {
             ForEach(this.collectionEntries, (entry: CollectionEntry, idx: number) => {
               ListItem() {
                 Row({ space: 8 }) {
-                  Text(this.isEntrySelected(idx) ? '☑' : '☐')
-                    .fontSize(20)
-                    .fontColor(this.isEntrySelected(idx) ? $r('app.color.ds_primary') : $r('app.color.ds_text_muted'))
-                    .padding(4)
-                    .onClick(() => {
-                      this.toggleEntry(idx);
+                  Checkbox()
+                    .select(this.isEntrySelected(idx))
+                    .selectedColor($r('app.color.ds_primary'))
+                    .width(22)
+                    .height(22)
+                    .onChange((value: boolean) => {
+                      if (value !== this.isEntrySelected(idx)) {
+                        this.toggleEntry(idx);
+                      }
                     })
                   Column({ space: 3 }) {
                     Text((idx + 1) + '. ' + (entry.title ?? '未命名') +

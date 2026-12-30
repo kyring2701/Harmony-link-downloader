@@ -35,6 +35,7 @@ export struct SettingsPage {
   @Prop saveDir: string = '';
   @Prop fileCount: number = 0;
   @Prop totalBytes: number = 0;
+  @Prop panLoggedCount: number = 0;
   @Prop biliLoggedIn: boolean = false;
   @Prop biliName: string = '';
   @Prop biliVip: string = '';
@@ -75,6 +76,8 @@ export struct SettingsPage {
   onResetSaveDir: () => void = () => {};
   onOpenFiles: () => void = () => {};
   onOpenFavorites: () => void = () => {};
+  onOpenHistory: () => void = () => {};
+  onOpenPanAccounts: () => void = () => {};
   onStartQr: () => void = () => {};
   onCancelQr: () => void = () => {};
   onLogoutBili: () => void = () => {};
@@ -300,128 +303,131 @@ export struct SettingsPage {
       })
     } else {
       Scroll() {
-        Column({ space: 16 }) {
-          PageHeading({ title: '我的', subtitle: '下载、网络与外观，按你的习惯设置' })
-          AppCard({ radius: Radius.hero, pad: 18, glass: this.glassEnabled, elevated: true }) {
-            Row({ space: 12 }) {
-              Stack() {
-                AppIcon({ name: 'user', glyphSize: 26, tint: $r('app.color.ds_primary_text') })
-              }
-              .width(56)
-              .height(56)
-              .borderRadius(19)
-              .backgroundColor($r('app.color.ds_selected_bg'))
-              Column({ space: 4 }) {
-                Text('本机下载空间')
-                  .fontSize(Type.cardTitle)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor($r('app.color.ds_text_primary'))
-                Text('内容保存在设备本地，账号凭据不会离开应用沙箱。')
-                  .fontSize(12)
-                  .fontColor($r('app.color.ds_text_body'))
-                  .lineHeight(18)
-                Row({ space: 6 }) {
-                  PillTag({ text: '本地运行' })
-                  PillTag({ text: this.biliLoggedIn ? 'B站已登录' : '未登录账号' })
-                }
-              }
-              .alignItems(HorizontalAlign.Start)
-              .layoutWeight(1)
-            }
+        Column({ space: 20 }) {
+          Text('我的')
+            .fontSize(30)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.ds_text_primary'))
             .width('100%')
-          }
-          SettingGroup({ title: '下载与文件' }) {
+            .height(52)
+            .padding({ left: 2 })
+
+          SettingGroup({ title: '内容与下载' }) {
             Column() {
               SettingRow({
-                icon: 'download',
-                label: '下载与限速',
-                caption: '连接数、清晰度、音频与编码',
-                value: this.connections.toString() + ' 连接',
-                onTap: () => {
-                  this.onSection('downloads');
-                }
-              })
-              Divider().color($r('app.color.ds_divider'))
-              SettingRow({
-                icon: 'folder',
-                label: '文件与存储',
-                caption: '保存目录与本地占用',
-                value: this.fileCount.toString() + ' 个文件',
-                onTap: () => {
-                  this.onSection('storage');
-                }
-              })
-              Divider().color($r('app.color.ds_divider'))
-              SettingRow({
                 icon: 'star',
-                label: '我的收藏',
-                caption: 'B站收藏夹与稍后再看',
+                label: '收藏',
                 onTap: () => {
                   this.onOpenFavorites();
                 }
               })
-            }
-            .width('100%')
-          }
-          SettingGroup({ title: '网络与账号' }) {
-            Column() {
+              Divider().strokeWidth(0.5).color($r('app.color.ds_divider_soft'))
+              SettingRow({
+                icon: 'history',
+                label: '历史记录',
+                onTap: () => {
+                  this.onOpenHistory();
+                }
+              })
+              Divider().strokeWidth(0.5).color($r('app.color.ds_divider_soft'))
+              SettingRow({
+                icon: 'download',
+                label: '下载设置',
+                value: this.connections.toString() + ' 个连接',
+                onTap: () => {
+                  this.onSection('downloads');
+                }
+              })
+              Divider().strokeWidth(0.5).color($r('app.color.ds_divider_soft'))
+              SettingRow({
+                icon: 'folder',
+                label: '存储位置',
+                value: this.saveDir.length > 0 ? '自定义目录' : '默认目录',
+                onTap: () => {
+                  this.onSection('storage');
+                }
+              })
+              Divider().strokeWidth(0.5).color($r('app.color.ds_divider_soft'))
               SettingRow({
                 icon: 'wifi',
-                label: '网络与流量',
-                caption: '仅 Wi-Fi、省流量与网络代理',
-                value: this.wifiOnly ? '仅 Wi-Fi' : (this.proxyUrl.length > 0 ? '已配置代理' : '自动'),
+                label: '网络及限速',
+                value: this.speedLimitKB > 0 ? this.speedLimitKB.toString() + ' KB/s' :
+                  (this.wifiOnly ? '仅 Wi-Fi' : (this.proxyUrl.length > 0 ? '已配置代理' : '不限速')),
                 onTap: () => {
                   this.onSection('network');
                 }
               })
-              Divider().color($r('app.color.ds_divider'))
+            }
+            .width('100%')
+          }
+
+          SettingGroup({ title: '账号' }) {
+            Column() {
               SettingRow({
                 icon: 'user',
-                label: '账号与登录',
-                caption: 'B站扫码与站点网页授权',
+                label: '平台账号',
                 value: this.biliLoggedIn ? 'B站已登录' : '扫码登录',
                 onTap: () => {
                   this.onSection('accounts');
                 }
               })
+              Divider().strokeWidth(0.5).color($r('app.color.ds_divider_soft'))
+              SettingRow({
+                icon: 'cloud',
+                label: '网盘账号',
+                value: this.panLoggedCount > 0 ? this.panLoggedCount.toString() + ' 个已登录' : '未登录',
+                onTap: () => {
+                  this.onOpenPanAccounts();
+                }
+              })
             }
             .width('100%')
           }
-          SettingGroup({ title: '个性化与系统' }) {
+
+          SettingGroup({ title: '偏好' }) {
             Column() {
               SettingRow({
-                icon: 'spark',
-                label: '外观与字号',
-                caption: '浅色、深色、OLED 与系统字体比例',
+                icon: 'appearance',
+                label: '外观与主题',
                 value: this.themeLabel(),
                 onTap: () => {
                   this.onSection('appearance');
                 }
               })
-              Divider().color($r('app.color.ds_divider'))
+              Divider().strokeWidth(0.5).color($r('app.color.ds_divider_soft'))
               SettingRow({
-                icon: 'settings',
-                label: '内核与更新',
-                caption: '解析内核、应用更新与诊断',
-                value: this.coreVersion.length > 0 ? '版本已加载' : '检查更新',
+                icon: 'document',
+                label: '文字大小',
+                value: Math.round(this.fontScale * 100).toString() + '%',
+                onTap: () => {
+                  this.onSection('appearance');
+                }
+              })
+            }
+            .width('100%')
+          }
+
+          SettingGroup({ title: '其他' }) {
+            Column() {
+              SettingRow({
+                icon: 'refresh',
+                label: '检查更新',
                 onTap: () => {
                   this.onSection('core');
                 }
               })
-              Divider().color($r('app.color.ds_divider'))
+              Divider().strokeWidth(0.5).color($r('app.color.ds_divider_soft'))
               SettingRow({
-                icon: 'info',
+                icon: 'help',
                 label: '帮助与反馈',
-                caption: '常见问题与问题反馈',
                 onTap: () => {
                   this.onSection('help');
                 }
               })
-              Divider().color($r('app.color.ds_divider'))
+              Divider().strokeWidth(0.5).color($r('app.color.ds_divider_soft'))
               SettingRow({
-                icon: 'document',
-                label: '关于应用',
-                caption: '版本、设计语言与开源声明',
+                icon: 'info',
+                label: '关于',
                 onTap: () => {
                   this.onSection('about');
                 }
@@ -429,10 +435,11 @@ export struct SettingsPage {
             }
             .width('100%')
           }
-          Column().height(108)
+
+          Column().height(158)
         }
         .width('100%')
-        .padding({ left: Space.page, right: Space.page, top: 14 })
+        .padding({ left: Space.page, right: Space.page, top: 6 })
       }
       .width('100%')
       .height('100%')

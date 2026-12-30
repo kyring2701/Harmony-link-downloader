@@ -10,7 +10,9 @@
 [![Release](https://img.shields.io/github/v/release/kyring2701/Harmony-link-downloader?include_prereleases&style=flat-square&color=4D6BFE)](https://github.com/kyring2701/Harmony-link-downloader/releases)
 [![License](https://img.shields.io/badge/License-GPL--3.0-4D6BFE?style=flat-square)](LICENSE)
 
-**[下载 Alpha 测试版](https://github.com/kyring2701/Harmony-link-downloader/releases/tag/v0.1.0-alpha.1)** · [完整功能清单](docs/FEATURES.md) · [更新日志](docs/CHANGELOG.md) · [开发记录](docs/PROJECT_DETAILS.md)
+**[下载最新版本](https://github.com/kyring2701/Harmony-link-downloader/releases)** · [完整功能清单](docs/FEATURES.md) · [更新日志](docs/CHANGELOG.md) · [开发记录](docs/PROJECT_DETAILS.md)
+
+> **R8.2（2026-12-31）**：修复下载中断无限重试、下载中切页误标失败、失败/暂停任务无法移除、进度不实时刷新、直链重复扩展名；新增 8 个主题强调色、真实纯黑 OLED、主题色线性图标与外观实时预览。ARM64 未签名 HAP 见最新 Release，实测范围与未完成项见 [R8.2 审查报告](docs/R8.2-Full-Review.md)。
 
 <p>
   <img src="docs/home-light.png" width="34%" alt="浅色首页" />

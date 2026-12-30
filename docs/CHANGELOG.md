@@ -1,5 +1,14 @@
 # 更新日志
 
+## 2026-12-31 01:45 · R8.2 FULL（下载/任务修复、主题强调色与本地回归）
+
+- 时间：2026-12-30 23:44 – 2026-12-31 01:45（Asia/Shanghai；模拟器环境 127.0.0.1:5555，非真机）。
+- 修复（P0）：下载中切换页面/进入任务页被 `onPageChanged → loadTasks → markInterrupted` 误标失败；失败/暂停任务被活动任务保护或陈旧 TaskRow 对象阻塞无法移除；服务器忽略 Range 且中途断流时 `bridge_download` 重试预算被递增回调清零导致无限重试与伪进度；完成/失败后删除记录重启不复活，只删记录不删已完成文件。
+- 修复（P1/P2）：稳定 key 下任务进度不刷新（`TaskRow` + `@ObjectLink`）；首页输入区过高及解析成功后不收起；解析结果被输入法/导航遮挡；直链重复扩展名 `.mp4.mp4`；OLED 设置不生效/与深色相同；8 个主题强调色（默认 DeepSeek 深蓝）覆盖导航/按钮/进度/开关/链接/选择态，重启持久化；导航与操作图标随主题着色、统一线性资源；外观页真实界面预览与白勾选中态。
+- 改动：`patches/0004-bridge-download.patch`（唯一受控补丁，12 轮/180s 瞬态预算 + 重复扩展名收敛）、`tools/upstream.py` 多补丁按目标串行回放、`tools/notices.py`/`release_check.py` Python 3.9 宿主兼容；UI 改动见 `entry/src/main/ets/{pages/Index.ets,pages/r8/*,components/**,utils/Theme.ets,models/AppModels.ets,services/TaskLifecycle.ets}` 与 base/dark 主题 SVG。
+- 验证：最终未签名 ARM64 HAP 70,135,697 bytes，SHA-256 `6ac8ef9e6012a48cc006fb243b84eb89ada34d6d6fd80ebfa85ade58cc44b680`；`upstream.py verify --hap` OK；`test_upstream.py` 26/26；`test_r82_retry.py` 1/1；`test_r82_filename.py` 4/4；`test_task_lifecycle.mjs` 44 assertions；本地 HTTP 矩阵 10 类（5 成功大小/SHA-256 全匹配；404/403/429/500/503 正确报错且不建任务）；暂停 1,742,848 bytes → 真实 HTTP 206 Range 续传 → 2,097,152 bytes 且 SHA-256 匹配；主题 11/11（深色/OLED 像素差异、8 色切换、重启/恢复默认）；343 步混合导航压力 49 轮存活且 UI 正常。
+- 未完成：页面级可中断侧滑返回/回弹、底部面板拖拽、原生玻璃模糊与材质透射、减少动态效果/玻璃偏好、录屏与连续关键帧、FPS/冷热启动首帧性能、300+ 全功能混合交互、网盘/BT/登录、文件/播放器/图集、真实 B 站及清晰度/选集/仅音频在最终 HAP 回归；50 项导航仅 10 项有独立证据；`Index.ets` 未拆解；`test_consistency.py` 在 Python 3.9.6 宿主仍余 10 个环境错误（9×上游 PEP 701 f-string + 缺 yt-dlp）。详见 `docs/R8.2-Full-Review.md`。
+
 ## 2026-12-30 23:05 · R8.1 UI DESIGN OVERHAUL（商业级界面重构）
 
 - 时间：2026-12-30 23:05（Asia/Shanghai）

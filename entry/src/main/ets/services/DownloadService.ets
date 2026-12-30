@@ -54,13 +54,35 @@ export class DownloadService {
     this.networkNotice = notice;
     if (blocked) {
       if (changed && this.busy) {
-        this.onStatus(notice.length > 0 ? notice : '当前网络策略已暂停新下载，等待 Wi-Fi');
+        if (this.activeTaskId.length > 0) {
+          this.store.update(this.activeTaskId, { autoPaused: true });
+        }
+        this.pauseActive();
+        this.onStatus(notice.length > 0 ? notice : '当前网络策略已暂停下载，等待 Wi-Fi');
       }
       return;
     }
     if (changed) {
-      this.onStatus(this.networkNotice.length > 0 ? '已连接 Wi-Fi，继续下载队列' : '网络已恢复，继续下载队列');
-      this.pump();
+      const autoIds: string[] = [];
+      if (!this.queuePausedAll) {
+        const list = this.store.list();
+        for (let i = 0; i < list.length; i++) {
+          const t = list[i];
+          if (t.autoPaused === true && t.state === DownloadTaskState.Paused) {
+            autoIds.push(t.id);
+          }
+        }
+      }
+      if (autoIds.length > 0) {
+        for (let i = 0; i < autoIds.length; i++) {
+          this.resumeTask(autoIds[i]);
+          this.store.update(autoIds[i], { autoPaused: false });
+        }
+        this.onStatus('网络已恢复，已继续 ' + autoIds.length.toString() + ' 个因网络策略暂停的任务');
+      } else {
+        this.onStatus(this.networkNotice.length > 0 ? '已连接 Wi-Fi，继续下载队列' : '网络已恢复，继续下载队列');
+        this.pump();
+      }
     }
   }
 
@@ -1083,6 +1105,7 @@ export class DownloadService {
         (hasToken ? '准备核对恢复凭据…' : (useRestart ? '重新解析原链接…' : '准备继续…')),
       error: '',
       paused: false,
+      autoPaused: false,
       resumable: true,
       speedBps: 0
     });
@@ -1113,6 +1136,7 @@ export class DownloadService {
         status: '已取消',
         error: '',
         paused: false,
+        autoPaused: false,
         speedBps: 0,
         resumable: task.sourceUrl.length > 0 || task.resumeToken.length > 0,
         completedAt: Date.now()
@@ -1151,6 +1175,91 @@ export class DownloadService {
     this.persistTasks();
     this.onTasksChanged();
     this.onStatus('已删除任务记录（沙盒下载文件与已导出副本仍保留）');
+  }
+
+  /** 批量暂停：当前活动任务走原生暂停；排队任务安全移出队列并标记暂停，可随后继续。 */
+  pauseTasks(ids: string[]): void {
+    let activeToPause = false;
+    let changed = false;
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i];
+      if (id === this.activeTaskId) {
+        if (this.busy) {
+          activeToPause = true;
+        }
+        continue;
+      }
+      const qi = this.queue.indexOf(id);
+      const task = this.store.get(id);
+      if (!task) {
+        continue;
+      }
+      if (task.state === DownloadTaskState.Queued || task.state === DownloadTaskState.Resolving) {
+        if (qi >= 0) {
+          this.queue.splice(qi, 1);
+        }
+        this.store.update(id, {
+          state: DownloadTaskState.Paused,
+          status: '已暂停',
+          paused: true,
+          autoPaused: false,
+          speedBps: 0
+        });
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.persistTasks();
+      this.onTasksChanged();
+    }
+    if (activeToPause) {
+      this.pauseActive();
+    } else if (changed) {
+      this.onStatus('已暂停 ' + ids.length.toString() + ' 个任务');
+    }
+  }
+
+  resumeTasks(ids: string[]): void {
+    for (let i = 0; i < ids.length; i++) {
+      this.resumeTask(ids[i]);
+    }
+  }
+
+  /** 批量删除仅移除任务记录；不删除沙盒下载文件或已导出副本；活动任务需先暂停或取消。 */
+  removeTasks(ids: string[]): void {
+    const list = this.store.list();
+    const indices: number[] = [];
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i];
+      if (id === this.activeTaskId) {
+        continue;
+      }
+      for (let j = 0; j < list.length; j++) {
+        if (list[j].id === id) {
+          indices.push(j);
+          break;
+        }
+      }
+      const qi = this.queue.indexOf(id);
+      if (qi >= 0) {
+        this.queue.splice(qi, 1);
+      }
+      const ri = this.restartedTaskIds.indexOf(id);
+      if (ri >= 0) {
+        this.restartedTaskIds.splice(ri, 1);
+      }
+      try {
+        this.bridge.unpinKey(id);
+      } catch (e) {
+      }
+    }
+    indices.sort((a: number, b: number) => b - a);
+    for (let i = 0; i < indices.length; i++) {
+      this.store.removeAt(indices[i]);
+    }
+    this.persistTasks();
+    this.onTasksChanged();
+    this.onStatus('已删除 ' + indices.length.toString() + ' 条任务记录（磁盘文件保留）');
   }
 
   /** 清理终态记录；活动、排队、暂停及可恢复任务保留。 */

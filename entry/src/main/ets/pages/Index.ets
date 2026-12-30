@@ -11,6 +11,18 @@ import { FONT_SCALE_CHOICES, FontScaleChoice, normalizeFontScale } from '../util
 import { currentNetworkSnapshot, wifiOnlyAllows, networkPolicyNotice } from '../services/NetworkPolicy';
 import { PY_REV } from '../generated/PythonRev';
 import { Capabilities, codecOptionLabel, audioQualityOptionLabel } from '../services/Capabilities';
+import { FileCatalog } from '../services/FileCatalog';
+import { FileItem } from '../models/FileItem';
+import { BottomNav, AmbientWash } from '../components/navigation/BottomNav';
+import { HomePage } from './r8/HomePage';
+import { TasksPage } from './r8/TasksPage';
+import { TaskDetailPage } from './r8/TaskDetailPage';
+import { FilesPage } from './r8/FilesPage';
+import { HistoryPage } from './r8/HistoryPage';
+import { FavoritesPage } from './r8/FavoritesPage';
+import { SettingsPage } from './r8/SettingsPage';
+import { MediaToolsPage } from './r8/MediaToolsPage';
+import { SubPageHeader } from '../components/ui/SettingsWidgets';
 
 import {
   OptionItem,
@@ -205,6 +217,7 @@ struct Index {
   @State wifiOnly: boolean = false;
   @State dataSaver: boolean = false;
   @State networkBlockedNotice: string = '';
+  @State networkBlocked: boolean = false;
   @State galleryOpen: boolean = false;
   @State galleryCard: number = -1;
   @State galleryPicked: number[] = [];
@@ -311,6 +324,17 @@ struct Index {
   @State panTokenProviderName: string = '';
   @State panTokenInput: string = '';
   @State panTokenMsg: string = '';
+  @State optionCard: number = -1;
+  @State settingsSection: string = '';
+  @State expandedFilePath: string = '';
+  @State fileItems: FileItem[] = [];
+  @State fileScanning: boolean = false;
+  @State selectedTaskId: string = '';
+  @State historySelectMode: boolean = false;
+  @State historySelectedKeys: string[] = [];
+  @State pageReturn: string = 'home';
+  @State returnSection: string = '';
+  private panAutoPausedByNetwork: boolean = false;
   private timer: number = -1;
   private activeKey: string = '';
   private bridge: PythonBridge = new PythonBridge();
@@ -407,6 +431,7 @@ struct Index {
       const ctx = getContext(this);
       const filesDir = ctx.filesDir;
       this.filesDirPath = filesDir;
+      this.refreshFiles();
       this.panExportService.load(filesDir + '/pan_exports.json');
       const pyHome = filesDir + '/python';
       const zipPath = filesDir + '/python312.zip';
@@ -543,10 +568,18 @@ struct Index {
     const notice = networkPolicyNotice(snap, wifiOnly);
     const changed = this.networkBlockedNotice !== notice;
     this.networkBlockedNotice = blocked ? notice : '';
+    const wasBlocked = this.networkBlocked;
+    this.networkBlocked = blocked;
     this.service.setNetworkBlocked(blocked, notice);
     if (blocked && changed) {
       if (this.panReady) {
+        this.panAutoPausedByNetwork = this.panActiveCount() > 0;
         this.panPauseAll();
+      }
+    } else if (!blocked && wasBlocked && this.panAutoPausedByNetwork) {
+      this.panAutoPausedByNetwork = false;
+      if (this.panReady && this.panPersistedTotal > 0) {
+        this.panResumeAll();
       }
     }
   }
@@ -631,7 +664,7 @@ struct Index {
       return;
     }
     this.loginService.resumeQr();
-    if (this.page === 'settings') {
+    if (this.page === 'settings' && this.settingsSection === 'accounts') {
       this.panResumeQrTimer();
     }
   }
@@ -644,6 +677,379 @@ struct Index {
       this.refreshSiteAccounts();
       this.refreshCoreInfo();
     }
+    if (this.page === 'files') {
+      this.refreshFiles();
+    } else if (this.page === 'tasks') {
+      this.loadTasks();
+    } else if (this.page === 'history') {
+      this.loadHistory();
+    }
+  }
+
+  onBackPress(): boolean {
+    if (this.drawerOpen) {
+      this.drawerOpen = false;
+      return true;
+    }
+    if (this.optionCard >= 0) {
+      this.optionCard = -1;
+      return true;
+    }
+    if (this.playingUri.length > 0) {
+      this.playingUri = '';
+      this.playingTitle = '';
+      return true;
+    }
+    if (this.galleryOpen) {
+      this.closeGallery();
+      return true;
+    }
+    if (this.collectionOpen) {
+      this.collectionOpen = false;
+      this.collectionPosts = null;
+      this.collectionSource = '';
+      this.collectionKey = '';
+      this.collectionNote = '';
+      this.collectionLoading = false;
+      return true;
+    }
+    if (this.panWebOpen) {
+      this.closePanWeb();
+      return true;
+    }
+    if (this.commentsOpen) {
+      if (this.commentsBusy) {
+        this.cancelComments();
+      } else {
+        this.closeComments();
+      }
+      return true;
+    }
+    if (this.panTokenOpen) {
+      this.panTokenOpen = false;
+      this.panTokenInput = '';
+      return true;
+    }
+    if (this.selectedTaskId.length > 0) {
+      this.selectedTaskId = '';
+      return true;
+    }
+    if (this.settingsSection === 'network') {
+      this.settingsSection = '';
+      return true;
+    }
+    if (this.page === 'settings' && this.settingsSection.length > 0) {
+      if (this.settingsSection === 'accounts') {
+        this.loginService.cancelQr();
+      }
+      this.settingsSection = '';
+      return true;
+    }
+    if (this.page === 'history' && this.historySelectMode) {
+      this.historySelectMode = false;
+      this.historySelectedKeys = [];
+      return true;
+    }
+    if (this.page === 'files' && this.expandedFilePath.length > 0) {
+      this.expandedFilePath = '';
+      return true;
+    }
+    if (this.page === 'history' || this.page === 'favorites' || this.page === 'pan' || this.page === 'media') {
+      const target = this.pageReturn;
+      this.page = target.length > 0 ? target : 'home';
+      if (target === 'settings') {
+        this.settingsSection = this.returnSection;
+      }
+      return true;
+    }
+    if (this.page !== 'home') {
+      if (this.page === 'settings' && (this.pageReturn === 'files' || this.pageReturn === 'favorites')) {
+        const target = this.pageReturn;
+        this.pageReturn = 'home';
+        this.returnSection = '';
+        this.page = target;
+        return true;
+      }
+      this.page = 'home';
+      return true;
+    }
+    if (this.batchOpen) {
+      this.batchOpen = false;
+      return true;
+    }
+    return false;
+  }
+
+  private cancelParse(): void {
+    if (!this.parsing) {
+      return;
+    }
+    this.parseRequestId = '';
+    this.parsing = false;
+    this.progress = 0;
+    this.progressText = '';
+    this.status = '已取消本次解析，可修改链接后重试';
+  }
+
+  private refreshFiles(): void {
+    if (this.filesDirPath.length === 0) {
+      return;
+    }
+    this.fileScanning = true;
+    try {
+      this.fileItems = FileCatalog.scan(this.filesDirPath);
+    } catch (e) {
+      this.fileItems = [];
+    }
+    this.fileScanning = false;
+  }
+
+  private fileTotalBytes(): number {
+    let total = 0;
+    for (let i = 0; i < this.fileItems.length; i++) {
+      total += this.fileItems[i].size;
+    }
+    return total;
+  }
+
+  private goTab(target: string): void {
+    const dest = target === 'me' ? 'settings' : target;
+    if (dest === 'settings') {
+      this.settingsSection = '';
+    }
+    if (dest === 'files') {
+      this.expandedFilePath = '';
+    }
+    if (this.page === dest) {
+      this.selectedTaskId = '';
+      return;
+    }
+    if (this.page === 'settings') {
+      this.settingsSection = '';
+    }
+    this.selectedTaskId = '';
+    this.pageReturn = 'home';
+    this.returnSection = '';
+    this.page = dest;
+  }
+
+  private activeTab(): string {
+    if (this.page === 'tasks') {
+      return 'tasks';
+    }
+    if (this.page === 'files') {
+      return 'files';
+    }
+    if (this.page === 'settings' || this.page === 'help' || this.page === 'favorites') {
+      return 'me';
+    }
+    return 'home';
+  }
+
+  private openHomeTarget(target: string): void {
+    if (target === 'pan') {
+      this.pageReturn = 'home';
+      this.returnSection = '';
+      this.page = 'pan';
+    } else if (target === 'history') {
+      this.pageReturn = 'home';
+      this.returnSection = '';
+      this.page = 'history';
+      this.loadHistory();
+    } else if (target === 'favorites') {
+      this.pageReturn = 'home';
+      this.returnSection = '';
+      this.page = 'favorites';
+    } else if (target === 'files') {
+      this.goTab('files');
+    } else if (target === 'media') {
+      this.pageReturn = 'home';
+      this.returnSection = '';
+      this.page = 'media';
+    }
+  }
+
+  private copyText(text: string): void {
+    if (text.length === 0) {
+      return;
+    }
+    try {
+      const data = pasteboard.createData('text/plain', text);
+      pasteboard.getSystemPasteboard().setDataSync(data);
+      this.status = '已复制到剪贴板';
+    } catch (e) {
+      const err = e as BusinessError;
+      this.status = '复制失败：' + (err.message ?? String(e));
+    }
+  }
+
+  private openTaskDetail(index: number): void {
+    const task = index >= 0 && index < this.tasks.length ? this.tasks[index] : null;
+    if (task) {
+      this.selectedTaskId = task.id;
+    }
+  }
+
+  private openMediaFile(file: FileItem): void {
+    if (file.category === 'video' || file.category === 'audio') {
+      this.playFile(file.path, file.name);
+    } else if (file.category === 'image') {
+      this.openFilesGallery(file.path, file.name);
+    } else {
+      this.shareFile(file.path, file.name, 'file');
+    }
+  }
+
+  private openFilesGallery(path: string, title: string): void {
+    this.playingUri = fileUri.getUriFromPath(path);
+    this.playingTitle = title;
+  }
+
+  private confirmDeleteFile(file: FileItem): void {
+    AlertDialog.show({
+      title: '删除实际文件',
+      message: '将从磁盘删除“' + file.name + '”，此操作不可撤销。历史记录不受影响。',
+      primaryButton: { value: '取消', action: () => {} },
+      secondaryButton: {
+        value: '删除文件',
+        action: () => {
+          try {
+            FileCatalog.removeFile(file.path);
+            this.refreshFiles();
+            this.status = '已删除文件：' + file.name;
+          } catch (e) {
+            const err = e as BusinessError;
+            this.status = '删除文件失败：' + (err.message ?? String(e));
+          }
+        }
+      }
+    });
+  }
+
+  private confirmBatchRemove(ids: string[]): void {
+    if (ids.length === 0) {
+      return;
+    }
+    AlertDialog.show({
+      title: '删除任务记录',
+      message: '将移除 ' + ids.length.toString() + ' 条任务记录，不会删除沙盒中的下载文件或已导出的副本。进行中的任务需先暂停或取消。',
+      primaryButton: { value: '取消', action: () => {} },
+      secondaryButton: {
+        value: '删除记录',
+        action: () => {
+          this.service.removeTasks(ids);
+          this.tasks = this.store.list();
+        }
+      }
+    });
+  }
+
+  private confirmRemoveTask(task: DownloadTask): void {
+    if (task.id === this.activeTaskId) {
+      this.status = '请先暂停或取消当前下载，再删除该任务';
+      return;
+    }
+    AlertDialog.show({
+      title: '删除任务记录',
+      message: '将移除“' + task.title + '”的任务记录，不会删除已下载的文件或另存副本。',
+      primaryButton: { value: '取消', action: () => {} },
+      secondaryButton: {
+        value: '删除记录',
+        action: () => {
+          const list = this.store.list();
+          for (let i = 0; i < list.length; i++) {
+            if (list[i].id === task.id) {
+              this.service.removeTask(i);
+              break;
+            }
+          }
+          this.tasks = this.store.list();
+        }
+      }
+    });
+  }
+
+  private confirmClearTasks(): void {
+    AlertDialog.show({
+      title: '清理已结束的任务',
+      message: '仅移除已完成、失败或已取消的终态任务记录；不会删除任何磁盘文件，活动与可恢复任务保留。',
+      primaryButton: { value: '取消', action: () => {} },
+      secondaryButton: { value: '清理', action: () => { this.clearTasks(); } }
+    });
+  }
+
+  private exitHistorySelect(): void {
+    this.historySelectMode = false;
+    this.historySelectedKeys = [];
+  }
+
+  private confirmBatchDeleteHistory(keys: string[]): void {
+    if (keys.length === 0) {
+      return;
+    }
+    AlertDialog.show({
+      title: '删除历史记录',
+      message: '将移除 ' + keys.length.toString() + ' 条本机历史记录，不会删除文件或下载任务。',
+      primaryButton: { value: '取消', action: () => {} },
+      secondaryButton: {
+        value: '删除记录',
+        action: () => {
+          for (let i = 0; i < keys.length; i++) {
+            const key = keys[i];
+            const id = parseInt(key.substring(1), 10);
+            if (isNaN(id)) {
+              continue;
+            }
+            try {
+              if (key.substring(0, 1) === 'p') {
+                this.callBridge('parse_delete', '{"row_id":' + id.toString() + '}');
+              } else {
+                this.callBridge('history_delete', '{"row_id":' + id.toString() + '}');
+              }
+            } catch (e) {
+            }
+          }
+          this.exitHistorySelect();
+          this.loadHistory();
+        }
+      }
+    });
+  }
+
+  private confirmClearHistory(): void {
+    AlertDialog.show({
+      title: '清空历史记录',
+      message: '将清空当前分类的全部历史记录，不会删除任何文件或下载任务。',
+      primaryButton: { value: '取消', action: () => {} },
+      secondaryButton: {
+        value: '清空',
+        action: () => {
+          this.clearHistory();
+          this.exitHistorySelect();
+        }
+      }
+    });
+  }
+
+  private openSettingsFromFiles(section: string): void {
+    this.pageReturn = 'files';
+    this.returnSection = '';
+    this.settingsSection = section;
+    this.page = 'settings';
+  }
+
+  private openSettingsFromFavorites(section: string): void {
+    this.pageReturn = 'settings';
+    this.returnSection = section;
+    this.settingsSection = section;
+    this.page = 'settings';
+  }
+
+  private openHistoryFromFiles(): void {
+    this.pageReturn = 'files';
+    this.returnSection = '';
+    this.page = 'history';
+    this.loadHistory();
   }
 
   private webOverlayTitle(): string {
@@ -3515,7 +3921,7 @@ struct Index {
     try {
       const raw = this.callBridge('core_info', '{}');
       const info = JSON.parse(raw) as CoreInfoReply;
-      const active = info.active ?? info.version ?? '';
+      const active = (info.active ?? '').length > 0 ? (info.active ?? '') : (info.version ?? '');
       const bundled = info.bundled ?? '';
       const downloaded = info.downloaded ?? '';
       this.coreVersion = '当前内核：' + (active.length > 0 ? active : '未知') +
@@ -7009,69 +7415,598 @@ struct Index {
 
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
+      AmbientWash({ showAmbient: this.page === 'home' || this.page === 'tasks' || this.page === 'settings' || this.page === 'files', intensity: 1 })
       Column() {
-        this.topBar()
-        if (this.page === 'home') {
-          Scroll() {
-            Column({ space: 12 }) {
-              this.homeContent()
+        if (this.selectedTaskId.length > 0) {
+          TaskDetailPage({
+            tasks: this.tasks,
+            taskId: this.selectedTaskId,
+            activeTaskId: this.activeTaskId,
+            busy: this.busy,
+            glassEnabled: true,
+            onBack: () => {
+              this.selectedTaskId = '';
+            },
+            onPause: () => {
+              this.pauseTask();
+            },
+            onCancel: () => {
+              this.cancelTask();
+            },
+            onResume: (task: DownloadTask) => {
+              this.resumeTask(task);
+            },
+            onCancelQueued: (task: DownloadTask) => {
+              this.cancelQueuedTask(task);
+            },
+            onRemove: (task: DownloadTask) => {
+              this.confirmRemoveTask(task);
+            },
+            onOpenFile: (task: DownloadTask) => {
+              this.playFile(task.path, task.title);
+            },
+            onShare: (task: DownloadTask) => {
+              this.shareFile(task.path, task.title, task.contentType === 'audio' ? 'audio' : 'video');
+            },
+            onSaveAs: (task: DownloadTask) => {
+              this.saveAs(task.path, task.title);
+            },
+            onExportSub: (path: string, title: string) => {
+              this.saveAs(path, title);
+            },
+            onReparse: (task: DownloadTask) => {
+              if ((task.sourceUrl ?? '').length > 0) {
+                this.url = task.sourceUrl;
+                this.selectedTaskId = '';
+                this.page = 'home';
+                this.status = '已填入原链接，点击解析即可重新获取清晰度';
+              } else {
+                this.status = '该任务没有保存原链接，无法直接重新解析';
+              }
             }
-            .width('100%')
-            .padding({ left: 16, right: 16, top: 12, bottom: 12 })
-          }
-          .layoutWeight(1)
+          })
           .width('100%')
-          .scrollBar(BarState.Off)
-          this.composer()
-        } else if (this.page === 'history') {
-          Scroll() {
-            Column({ space: 12 }) {
-              this.historyPage()
+          .height('100%')
+        } else if (this.page === 'home') {
+          HomePage({
+            url: $url,
+            status: $status,
+            ready: this.ready,
+            parsing: $parsing,
+            cards: $cards,
+            selIndices: $selIndices,
+            progress: $progress,
+            progressText: $progressText,
+            files: $files,
+            subtitleFiles: $subtitleFiles,
+            note: $note,
+            batchOpen: $batchOpen,
+            batchUrls: $batchUrls,
+            optionCard: $optionCard,
+            recent: this.recentTasks(),
+            busy: this.busy,
+            glassEnabled: true,
+            actions: {
+              onParse: () => {
+                this.extract();
+              },
+              onCancel: () => {
+                this.cancelParse();
+              },
+              onPasteParse: () => {
+                this.pasteAndParse();
+              },
+              onBatchParse: () => {
+                this.startBatchParse();
+              },
+              onStartDownload: (cardIndex: number, optIndex: number) => {
+                const info = cardIndex >= 0 && cardIndex < this.cards.length ? this.cards[cardIndex] : null;
+                if (info) {
+                  this.startDownload(info, optIndex, cardIndex);
+                }
+              },
+              onSelectOption: (cardIndex: number, optIndex: number) => {
+                this.selectOption(cardIndex, optIndex);
+              },
+              onOpenGallery: (cardIndex: number) => {
+                this.openGallery(cardIndex);
+              },
+              onOpenCollection: (cardIndex: number) => {
+                const info = cardIndex >= 0 && cardIndex < this.cards.length ? this.cards[cardIndex] : null;
+                if (info) {
+                  this.openCollection(info);
+                }
+              },
+              onOpenComments: (cardIndex: number) => {
+                const info = cardIndex >= 0 && cardIndex < this.cards.length ? this.cards[cardIndex] : null;
+                if (info) {
+                  this.openComments(info);
+                }
+              },
+              onDanmaku: (cardIndex: number) => {
+                const info = cardIndex >= 0 && cardIndex < this.cards.length ? this.cards[cardIndex] : null;
+                if (info) {
+                  this.fetchDanmaku(info, cardIndex);
+                }
+              },
+              onSaveCover: (cardIndex: number) => {
+                const info = cardIndex >= 0 && cardIndex < this.cards.length ? this.cards[cardIndex] : null;
+                if (info) {
+                  this.saveCover(info);
+                }
+              },
+              onLoginSite: () => {
+                this.pageReturn = 'home';
+                this.returnSection = '';
+                this.settingsSection = 'accounts';
+                this.page = 'settings';
+              },
+              onOpen: (target: string) => {
+                this.openHomeTarget(target);
+              },
+              onOpenTask: (index: number) => {
+                this.openTaskDetail(index);
+              }
             }
-            .width('100%')
-            .padding(16)
-          }
-          .layoutWeight(1)
+          })
           .width('100%')
-          .scrollBar(BarState.Off)
+          .height('100%')
         } else if (this.page === 'tasks') {
-          Scroll() {
-            Column({ space: 12 }) {
-              this.tasksPage()
+          TasksPage({
+            tasks: this.tasks,
+            panTasks: this.panTasks,
+            activeTaskId: this.activeTaskId,
+            busy: this.busy,
+            queued: this.queuedCount(),
+            activeTitle: this.activeTitle,
+            parsing: this.parsing,
+            exportMessage: this.exportMsg,
+            exportError: '',
+            panStarting: this.panStarting,
+            glassEnabled: true,
+            onOpenTask: (index: number) => {
+              this.openTaskDetail(index);
+            },
+            onPause: () => {
+              this.pauseTask();
+            },
+            onCancel: () => {
+              this.cancelTask();
+            },
+            onPauseAll: () => {
+              this.pauseAllTasks();
+            },
+            onResumeAll: () => {
+              this.resumeAllTasks();
+            },
+            onClearTasks: () => {
+              this.confirmClearTasks();
+            },
+            onResumeTask: (task: DownloadTask) => {
+              this.resumeTask(task);
+            },
+            onCancelQueuedTask: (task: DownloadTask) => {
+              this.cancelQueuedTask(task);
+            },
+            onRemoveTask: (task: DownloadTask) => {
+              this.confirmRemoveTask(task);
+            },
+            onOpenFile: (task: DownloadTask) => {
+              if ((task.path ?? '').length > 0) {
+                this.playFile(task.path, task.title);
+              } else {
+                this.status = '该任务尚未生成可打开的文件';
+              }
+            },
+            onShareTask: (task: DownloadTask) => {
+              this.shareFile(task.path, task.title, task.contentType === 'audio' ? 'audio' : 'video');
+            },
+            onSaveAs: (task: DownloadTask) => {
+              this.saveAs(task.path, task.title);
+            },
+            onBatchPause: (ids: string[]) => {
+              this.service.pauseTasks(ids);
+              if (this.panReady) {
+                this.panPauseAll();
+              }
+            },
+            onBatchResume: (ids: string[]) => {
+              this.service.resumeTasks(ids);
+            },
+            onBatchRemove: (ids: string[]) => {
+              this.confirmBatchRemove(ids);
+            },
+            onPanPause: (task: PanTaskView) => {
+              this.panPauseTask(task);
+            },
+            onPanResume: (task: PanTaskView) => {
+              this.panResumeTask(task);
+            },
+            onPanRemove: (task: PanTaskView) => {
+              this.panRemoveTask(task);
+            },
+            onPanRetry: () => {
+              this.panRetryFailed();
+            },
+            onPanClear: () => {
+              this.panClearCompleted();
+            },
+            onOpenSpeed: () => {
+              this.page = 'settings';
+              this.settingsSection = 'downloads';
+              this.pageReturn = 'tasks';
+              this.returnSection = '';
+            },
+            onOpenPan: () => {
+              this.pageReturn = 'tasks';
+              this.returnSection = '';
+              this.page = 'pan';
             }
-            .width('100%')
-            .padding(16)
-          }
-          .layoutWeight(1)
+          })
           .width('100%')
-          .scrollBar(BarState.Off)
+          .height('100%')
+        } else if (this.page === 'files') {
+          FilesPage({
+            files: this.fileItems,
+            saveDir: this.saveDir,
+            scanning: this.fileScanning,
+            glassEnabled: true,
+            expandedPath: $expandedFilePath,
+            onOpenFile: (file: FileItem) => {
+              this.openMediaFile(file);
+            },
+            onShareFile: (file: FileItem) => {
+              this.shareFile(file.path, file.name, file.category === 'audio' ? 'audio' : (file.category === 'image' ? 'image' : (file.category === 'video' ? 'video' : 'file')));
+            },
+            onSaveAs: (file: FileItem) => {
+              this.saveAs(file.path, file.name);
+            },
+            onDeleteFile: (file: FileItem) => {
+              this.confirmDeleteFile(file);
+            },
+            onRefresh: () => {
+              this.refreshFiles();
+            },
+            onOpenHistory: () => {
+              this.openHistoryFromFiles();
+            },
+            onOpenStorage: () => {
+              this.openSettingsFromFiles('storage');
+            },
+            onCopyPath: (path: string) => {
+              this.copyText(path);
+            }
+          })
+          .width('100%')
+          .height('100%')
+        } else if (this.page === 'history') {
+          Column() {
+            SubPageHeader({ title: '历史记录', subtitle: '找回解析过的链接与下载任务', onBack: () => {
+              this.onBackPress();
+            } })
+            HistoryPage({
+              parses: this.parseRecords,
+              downloads: this.historyRecords,
+              sections: this.sections,
+              counts: this.counts,
+              sectionId: this.historySection,
+              glassEnabled: true,
+              search: $historySearch,
+              renameKey: $renameKey,
+              renameText: $renameText,
+              moveKey: $moveKey,
+              selectMode: $historySelectMode,
+              selectedKeys: $historySelectedKeys,
+              onTabChange: (kind: string) => {
+                this.historyMode = kind === 'downloads' ? 'downloads' : 'parses';
+              },
+              onSearch: () => {
+                this.searchHistory();
+              },
+              onSection: (id: number, kind: string) => {
+                this.openSection(id, kind);
+              },
+              onReparse: (rec: ParseRec) => {
+                this.reparseRecord(rec);
+              },
+              onShowDetail: (rec: HistoryRec) => {
+                this.showHistoryDetail(rec);
+              },
+              onRenameInput: (text: string) => {
+                this.renameText = text;
+              },
+              onRenameStart: (key: string, text: string) => {
+                this.renameKey = key;
+                this.renameText = text;
+              },
+              onRenameCommit: (isParse: boolean, id: number) => {
+                this.renameRecord(isParse, id);
+              },
+              onRenameCancel: () => {
+                this.renameKey = '';
+                this.renameText = '';
+              },
+              onMove: (isParse: boolean, id: number, section: number) => {
+                this.moveRecord(isParse, id, section);
+              },
+              onDelete: (isParse: boolean, id: number, title: string) => {
+                this.confirmDelete(isParse, id, title);
+              },
+              onBatchDelete: (keys: string[]) => {
+                this.confirmBatchDeleteHistory(keys);
+              },
+              onClear: () => {
+                this.confirmClearHistory();
+              },
+              onExitSelect: () => {
+                this.exitHistorySelect();
+              }
+            })
+            .width('100%')
+            .layoutWeight(1)
+          }
+          .width('100%')
+          .height('100%')
+        } else if (this.page === 'favorites') {
+          Column() {
+            SubPageHeader({ title: '收藏夹', subtitle: 'B站账号收藏内容同步', onBack: () => {
+              this.onBackPress();
+            } })
+            FavoritesPage({
+              biliBusy: this.biliFavBusy,
+              biliMsg: this.biliFavMsg,
+              loggedIn: this.biliLoggedIn,
+              glassEnabled: true,
+              onLoadBili: () => {
+                this.loadBiliFavorites();
+              },
+              onLogin: () => {
+                this.pageReturn = 'favorites';
+                this.returnSection = 'accounts';
+                this.settingsSection = 'accounts';
+                this.page = 'settings';
+              },
+              onOpenHistory: () => {
+                this.pageReturn = 'favorites';
+                this.returnSection = '';
+                this.page = 'history';
+                this.loadHistory();
+              },
+              onOpenSettings: () => {
+                this.pageReturn = 'favorites';
+                this.returnSection = 'accounts';
+                this.settingsSection = 'accounts';
+                this.page = 'settings';
+              }
+            })
+            .width('100%')
+            .layoutWeight(1)
+          }
+          .width('100%')
+          .height('100%')
+          .backgroundColor($r('app.color.ds_page_bg'))
         } else if (this.page === 'settings') {
-          Scroll() {
-            Column({ space: 12 }) {
-              this.settingsPage()
+          SettingsPage({
+            section: this.settingsSection,
+            glassEnabled: true,
+            themeMode: this.themeMode,
+            fontScale: this.fontScale,
+            wifiOnly: this.wifiOnly,
+            dataSaver: this.dataSaver,
+            networkNotice: this.networkBlockedNotice,
+            proxyUrl: this.proxyUrl,
+            proxyMsg: this.proxyMsg,
+            connections: this.connections,
+            codecPref: this.codecPref,
+            showHdr: this.showHdr,
+            wantSubs: this.wantSubs,
+            defaultRes: this.defaultRes,
+            audioOnly: this.audioOnly,
+            audioQuality: this.audioQuality,
+            speedLimitKB: this.speedLimitKB,
+            speedLimitNotice: this.speedLimitNotice,
+            saveDir: this.saveDir,
+            fileCount: this.fileItems.length,
+            totalBytes: this.fileTotalBytes(),
+            biliLoggedIn: this.biliLoggedIn,
+            biliName: this.biliName,
+            biliVip: this.biliVip,
+            biliOffline: this.biliOffline,
+            biliExpired: this.biliExpired,
+            qrUri: this.qrUri,
+            qrMsg: this.qrMsg,
+            favMsg: this.biliFavMsg,
+            sites: this.siteLoginSpecs,
+            accounts: this.siteAccounts,
+            checks: this.siteChecks,
+            checkSites: this.siteCheckSites,
+            siteMsg: this.siteMsg,
+            siteBusy: this.siteBusy,
+            coreVersion: this.coreVersion,
+            coreLatestMsg: this.coreLatestMsg,
+            appLatestMsg: this.appLatestMsg,
+            updateMsg: this.updateMsg,
+            diagMsg: this.diagMsg,
+            helpRemoteMsg: this.helpRemoteMsg,
+            onSection: (section: string) => {
+              this.settingsSection = section;
+              if (section === 'core') {
+                this.refreshCoreInfo();
+              }
+            },
+            onBack: () => {
+              this.onBackPress();
+            },
+            onTheme: (mode: string) => {
+              this.changeTheme(mode);
+            },
+            onFontScale: (scale: number) => {
+              this.changeFontScale(scale);
+            },
+            onWifiOnly: (value: boolean) => {
+              this.changeWifiOnly(value);
+            },
+            onDataSaver: (value: boolean) => {
+              this.changeDataSaver(value);
+            },
+            onProxyInput: (text: string) => {
+              this.proxyUrl = text;
+            },
+            onApplyProxy: () => {
+              this.applyProxy(true);
+            },
+            onConnections: (n: number) => {
+              this.changeConnections(n);
+            },
+            onCodec: (value: string) => {
+              this.changeCodec(value);
+            },
+            onShowHdr: (value: boolean) => {
+              this.changeShowHdr(value);
+            },
+            onWantSubs: (value: boolean) => {
+              this.changeWantSubs(value);
+            },
+            onDefaultRes: (value: number) => {
+              this.changeDefaultRes(value);
+            },
+            onAudioOnly: (value: boolean) => {
+              this.changeAudioOnly(value);
+            },
+            onAudioQuality: (value: string) => {
+              this.changeAudioQuality(value);
+            },
+            onSpeedIndex: (index: number) => {
+              this.panChangeSpeed(index);
+            },
+            onPickSaveDir: () => {
+              this.pickSaveDir();
+            },
+            onResetSaveDir: () => {
+              this.resetSaveDir();
+            },
+            onOpenFiles: () => {
+              this.goTab('files');
+            },
+            onOpenFavorites: () => {
+              this.pageReturn = 'settings';
+              this.returnSection = this.settingsSection;
+              this.page = 'favorites';
+            },
+            onStartQr: () => {
+              this.startBiliQr();
+            },
+            onCancelQr: () => {
+              this.cancelQrLogin();
+            },
+            onLogoutBili: () => {
+              this.logoutBili();
+            },
+            onReloadAccounts: () => {
+              this.refreshSiteAccounts();
+            },
+            onOpenSite: (site: string) => {
+              this.openSiteLogin(site);
+            },
+            onTestSite: (site: string) => {
+              this.testSiteLogin(site);
+            },
+            onLogoutSite: (site: string) => {
+              this.confirmLogoutSite(site);
+            },
+            onCheckCore: () => {
+              this.checkCoreLatest();
+            },
+            onResetCore: () => {
+              this.confirmResetCore();
+            },
+            onCheckApp: () => {
+              this.checkAppUpdate();
+            },
+            onExportDiag: () => {
+              this.exportDiagnostics();
+            },
+            onLoadHelp: () => {
+              this.loadHelpRemote();
+            },
+            onCopy: (text: string) => {
+              this.copyText(text);
             }
-            .width('100%')
-            .padding(16)
-          }
-          .layoutWeight(1)
+          })
           .width('100%')
-          .scrollBar(BarState.Off)
+          .height('100%')
+        } else if (this.page === 'pan') {
+          Column() {
+            SubPageHeader({ title: '网盘', subtitle: '聚合网盘分享、磁力与种子任务', onBack: () => {
+              this.onBackPress();
+            } })
+            Scroll() {
+              Column({ space: 12 }) {
+                this.panPage()
+              }
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 8, bottom: 24 })
+            }
+            .layoutWeight(1)
+            .width('100%')
+            .scrollBar(BarState.Off)
+            .edgeEffect(EdgeEffect.Spring)
+          }
+          .width('100%')
+          .height('100%')
+          .backgroundColor($r('app.color.ds_page_bg'))
+        } else if (this.page === 'media') {
+          MediaToolsPage({
+            files: this.fileItems,
+            glassEnabled: true,
+            onBack: () => {
+              this.onBackPress();
+            }
+          })
+          .width('100%')
+          .height('100%')
         } else {
-          Scroll() {
-            Column({ space: 12 }) {
-              this.helpPage()
+          Column() {
+            SubPageHeader({ title: '帮助与反馈', subtitle: '使用指南与常见问题', onBack: () => {
+              this.onBackPress();
+            } })
+            Scroll() {
+              Column({ space: 12 }) {
+                this.helpPage()
+              }
+              .width('100%')
+              .padding(16)
             }
+            .layoutWeight(1)
             .width('100%')
-            .padding(16)
+            .scrollBar(BarState.Off)
           }
-          .layoutWeight(1)
           .width('100%')
-          .scrollBar(BarState.Off)
+          .height('100%')
+          .backgroundColor($r('app.color.ds_page_bg'))
         }
       }
       .width('100%')
       .height('100%')
-      .backgroundColor($r('app.color.ds_page_bg'))
+      .backgroundColor(Color.Transparent)
+
+      if (this.selectedTaskId.length === 0 && this.optionCard < 0 &&
+        (this.page === 'home' || this.page === 'tasks' || this.page === 'files' ||
+        (this.page === 'settings' && this.settingsSection.length === 0))) {
+        Stack({ alignContent: Alignment.Bottom }) {
+          BottomNav({
+            active: this.activeTab(),
+            glassEnabled: true,
+            onSelect: (key: string) => {
+              this.goTab(key);
+            }
+          })
+            .margin({ left: 16, right: 16, bottom: 6 })
+        }
+        .width('100%')
+        .height('100%')
+        .hitTestBehavior(HitTestMode.Transparent)
+      }
 
       if (this.drawerOpen) {
         Row() {

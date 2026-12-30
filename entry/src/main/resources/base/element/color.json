@@ -18,7 +18,7 @@
     },
     {
       "name": "ds_page_bg",
-      "value": "#F7F9FE"
+      "value": "#F3F5F9"
     },
     {
       "name": "ds_card_bg",
@@ -26,15 +26,15 @@
     },
     {
       "name": "ds_selected_bg",
-      "value": "#F2F5FF"
+      "value": "#EAF0FF"
     },
     {
       "name": "ds_chip_bg",
-      "value": "#F1F4F9"
+      "value": "#EAEEF6"
     },
     {
       "name": "ds_input_bg",
-      "value": "#F7F9FE"
+      "value": "#FFFFFF"
     },
     {
       "name": "ds_text_primary",
@@ -50,11 +50,11 @@
     },
     {
       "name": "ds_text_body",
-      "value": "#667085"
+      "value": "#5B667C"
     },
     {
       "name": "ds_text_muted",
-      "value": "#647084"
+      "value": "#5E687D"
     },
     {
       "name": "ds_text_disabled",
@@ -115,6 +115,38 @@
     {
       "name": "page_background",
       "value": "#F7F9FE"
+    },
+    {
+      "name": "ds_glass_tint",
+      "value": "#D9FFFFFF"
+    },
+    {
+      "name": "ds_glass_stroke",
+      "value": "#244D6BFE"
+    },
+    {
+      "name": "ds_glass_highlight",
+      "value": "#CCFFFFFF"
+    },
+    {
+      "name": "ds_surface_soft",
+      "value": "#F8FAFF"
+    },
+    {
+      "name": "ds_surface_elevated",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "ds_nav_bg",
+      "value": "#E6FFFFFF"
+    },
+    {
+      "name": "ds_ambient",
+      "value": "#2E4D6BFE"
+    },
+    {
+      "name": "ds_shadow",
+      "value": "#14101828"
     }
   ]
 }

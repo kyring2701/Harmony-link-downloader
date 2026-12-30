@@ -41,6 +41,8 @@ export interface DownloadTask extends TaskRec {
   createdAt: number;
   completedAt: number;
   paused: boolean;
+  /** 因网络策略由系统暂停；仅此类任务在恢复 Wi-Fi 后自动继续。 */
+  autoPaused?: boolean;
   resumable: boolean;
   sourceUrl: string;
   parseKey: string;
@@ -84,6 +86,7 @@ export interface DownloadTaskPatch {
   tempFiles?: string[];
   completedAt?: number;
   paused?: boolean;
+  autoPaused?: boolean;
   resumable?: boolean;
   sourceUrl?: string;
   parseKey?: string;

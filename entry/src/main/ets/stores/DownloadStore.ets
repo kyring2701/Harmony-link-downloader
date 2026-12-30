@@ -30,6 +30,7 @@ interface RawTask {
   createdAt?: number;
   completedAt?: number;
   paused?: boolean;
+  autoPaused?: boolean;
   resumable?: boolean;
   sourceUrl?: string;
   parseKey?: string;
@@ -118,6 +119,7 @@ function normalize(raw: RawTask, index: number): DownloadTask {
     completedAt: raw.completedAt ?? (state === DownloadTaskState.Completed || state === DownloadTaskState.Failed ||
       state === DownloadTaskState.Cancelled ? time : 0),
     paused: raw.paused ?? false,
+    autoPaused: raw.autoPaused ?? false,
     resumable: raw.resumable ?? false,
     sourceUrl: raw.sourceUrl ?? '',
     parseKey: raw.parseKey ?? '',
@@ -159,6 +161,7 @@ function applyPatch(task: DownloadTask, patch: DownloadTaskPatch): DownloadTask 
     createdAt: task.createdAt,
     completedAt: patch.completedAt ?? task.completedAt,
     paused: patch.paused ?? task.paused,
+    autoPaused: patch.autoPaused ?? task.autoPaused ?? false,
     resumable: patch.resumable ?? task.resumable,
     sourceUrl: patch.sourceUrl ?? task.sourceUrl,
     parseKey: patch.parseKey ?? task.parseKey,

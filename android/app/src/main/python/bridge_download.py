@@ -10,6 +10,7 @@ from parse_results import _choice
 
 # 下到一半停下来的（暂停、流量保护、一直连不上）：临时文件夹 → (在下第几个候选, 跳过了哪几片)。接着下时从这里继续
 _halfway = {}
+_MAX_TRANSIENT_ROUNDS = 12      # 单个候选格式连续走“稍后重试”分支的上限，进度增长也不能无限清零重试
 
 
 def download(key, index, out_dir, callback, want_subs=True, pick=''):
@@ -54,6 +55,7 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
     reparsed = 0
     got = -1                    # 一共下到过多少。又下到了新的数据，下面这几个就重新算：
     idle = tries = stuck = since = 0        # 重新解析过几次；连不上、等了几次；其中网络是好的有几次；从什么时候开始的
+    transient_rounds = 0                    # 同一候选格式进入“稍后重试”的次数（即使进度增长也有上限）
     speeds = {}                 # 各个下载节点测出来的速度（B站）
     while i < len(cands):
         cand = cands[i]
@@ -95,6 +97,7 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
             # 换网络时地址失效，重新解析的这一下又没连上：别的清晰度的地址多半也失效了，等网络好了再来
             lost = why is not None and _try_later(why, half)
             if lost or frag.offline or not frag.dead and _try_later(e, half):
+                transient_rounds += 1
                 # 断网、换了网络（连回 Wi-Fi 时 VPN 往往还没连好）、服务器一时忙不过来：等一会儿接着下，已经下好的不重下。
                 # 马上换别的清晰度也一样连不上，还会把已经下好的清掉（2026-12-12 在一加上碰到过：连回 Wi-Fi 后从头下）。
                 # 网络是好的、就是这个清晰度的文件给不出来（下一个候选的服务器有回应）：连着几次都这样才换
@@ -102,7 +105,7 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
                 # （重新解析没连上时，已经下了一半的不换：HLS / DASH 问到的只是列表，列表给、分片不给的也有）
                 stuck = stuck + 1 if not (lost and half) and _answers(info, cands[min(i + 1, len(cands) - 1)], callback, not lost) else 0
                 if stuck < (5 if half else 3):
-                    if now - since > bridge._NET_WAIT:
+                    if transient_rounds > _MAX_TRANSIENT_ROUNDS or now - since > bridge._NET_WAIT:
                         _halfway[out_dir] = i, frag         # 已经下好的留着，点「重试」接着下
                         first_error = e
                         break
@@ -130,6 +133,7 @@ def download(key, index, out_dir, callback, want_subs=True, pick=''):
                 _clear_dir(out_dir)
                 callback.restart(f'换成 {cands[i].tag} 重试')
                 frag, got, tries, stuck, speeds = core.fragfix.FragState(), -1, 0, 0, {}
+                transient_rounds = 0
             continue
         if info.get('extractor_key') == 'Twitter':
             from app import extractors
@@ -615,6 +619,7 @@ def _download_option(info, opt, out_dir, callback, frag=None, plain=True, known=
             try:
                 path, node = _fast_download(info, f, fid, out_dir, callback, on_prog, known,
                                             lambda text: callback.on_progress(sum(done.values()), sum(totals.values()), 0, text))
+                path = _drop_duplicate_extension(path)
                 files.append(path)
                 nodes.append(node)
                 continue
@@ -666,6 +671,7 @@ def _download_option(info, opt, out_dir, callback, frag=None, plain=True, known=
         path = (r.get('requested_downloads') or [{}])[0].get('filepath') or r.get('filepath')
         if not path or not os.path.exists(path):
             raise RuntimeError('下载结束但没有找到文件')
+        path = _drop_duplicate_extension(path)
         with open(path, 'rb') as fh:
             page = fastdl.is_reply(fh.read(1024))
         if page:
@@ -740,6 +746,29 @@ def _headers(info, f=None):
 
 def _safe_fid(fid):
     return re.sub(r'[^\w.-]+', '_', str(fid))
+
+
+_DUP_MEDIA_EXT = re.compile(r'^(.*)(\.[A-Za-z0-9]{1,8})\2$', re.IGNORECASE)
+
+
+def _drop_duplicate_extension(path):
+    """直链 format_id 可能本身就是扩展名，避免产出 title.mp4.mp4。
+
+    只处理已完成的最终文件：不碰 .part，目标已存在时不覆盖。
+    """
+    if not path or path.endswith('.part'):
+        return path
+    m = _DUP_MEDIA_EXT.match(path)
+    if not m:
+        return path
+    target = m.group(1) + m.group(2)
+    if os.path.exists(target):
+        return path
+    try:
+        os.rename(path, target)
+    except OSError:
+        return path
+    return target
 
 
 def _fast_path(info, f, fid, out_dir):

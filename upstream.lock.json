@@ -36,6 +36,14 @@
       "sha256": "d8cd310be7928f860a7df8590b8e142bebcfe6ca7d36ad20f8a5c63df337b9d3",
       "target": "pan/internal/queue/manager.go",
       "version": 1
+    },
+    {
+      "id": "bridge-download",
+      "path": "patches/0004-bridge-download.patch",
+      "target": "android/app/src/main/python/bridge_download.py",
+      "version": 1,
+      "sha256": "ef9d20a05a085785a481f6c8be2603e0361008024c56c50378f9065ec20badaa",
+      "base_commit": "a5bdd54ce74774f7bcad5afd86db3117f0cf4d49"
     }
   ],
   "protected": [

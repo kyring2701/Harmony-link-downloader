@@ -1,0 +1,38 @@
+name: 报告问题
+description: 提交可以复现的故障，请先移除隐私信息。
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: 请勿上传账号、二维码、验证码、Cookie、令牌、完整链接或未脱敏日志。涉及误删时请勿用重要文件重复试验。
+  - type: input
+    id: build
+    attributes:
+      label: 应用版本或提交
+      placeholder: v0.8.0-r8.2
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: 机型、HarmonyOS 版本、真机或模拟器
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤及频率
+      description: 说明入口、网络、设置和操作顺序，用平台名称代替原始链接。
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 期望与实际结果
+      description: 是否影响已有文件、下载进度或流量？
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 脱敏后的错误码、时间、截图或录屏

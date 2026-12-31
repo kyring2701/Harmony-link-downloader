@@ -1,0 +1,19 @@
+name: Harmony documentation
+on:
+  push:
+    paths: ['README.md', 'docs/**', 'tools/update_progress.py', 'tools/check_parity.py', '.github/workflows/harmony-docs.yml']
+  pull_request:
+    paths: ['README.md', 'docs/**', 'tools/update_progress.py', 'tools/check_parity.py', '.github/workflows/harmony-docs.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  progress:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python3 tools/update_progress.py --check
+      - run: python3 tools/check_parity.py

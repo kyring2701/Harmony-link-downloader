@@ -36,6 +36,7 @@ stub('RuntimeCompatStub.cjs', [
 ].join('\n'));
 const files = [
   ['services/ResumePolicy.ets', 'ResumePolicy.cjs'],
+  ['services/TaskLifecycle.ets', 'TaskLifecycle.cjs'],
   ['models/DownloadTask.ets', 'DownloadTask.cjs'],
   ['stores/DownloadStore.ets', 'DownloadStore.cjs'],
   ['services/DownloadService.ets', 'DownloadService.cjs']
@@ -54,6 +55,7 @@ const rewrites = [
   [/require\(["']\.\/ClipService["']\)/g, 'require("./ClipServiceStub.cjs")'],
   [/require\(["']\.\/RuntimeCompat["']\)/g, 'require("./RuntimeCompatStub.cjs")'],
   [/require\(["']\.\/ResumePolicy["']\)/g, 'require("./ResumePolicy.cjs")'],
+  [/require\(["']\.\/TaskLifecycle["']\)/g, 'require("./TaskLifecycle.cjs")'],
   [/require\(["']\.\.\/services\/TaskCompat["']\)/g, 'require("./TaskCompatStub.cjs")'],
   [/require\(["']\.\.\/models\/DownloadTask["']\)/g, 'require("./DownloadTask.cjs")'],
   [/require\(["']\.\.\/stores\/DownloadStore["']\)/g, 'require("./DownloadStore.cjs")'],

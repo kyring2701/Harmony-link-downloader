@@ -2,7 +2,7 @@
 
 在 HarmonyOS NEXT 上解析分享链接，下载视频、网盘文件和 BT 资源。使用 ArkUI 原生界面，复用 [原项目](https://github.com/MoyerZhang-Claude/link-downloader) 的 Python 和 Go 引擎。
 
-**[下载测试版](https://github.com/kyring2701/Harmony-link-downloader/releases)**　·　[安装与构建](docs/BUILD.md)　·　[更新日志](docs/CHANGELOG.md)　·　[已知问题](docs/KNOWN_ISSUES.md)
+**[下载测试版](https://github.com/kyring2701/Harmony-link-downloader/releases)**　·　[安装与构建](docs/BUILD.md)　·　[更新日志](docs/CHANGELOG.md)　·　[已知问题](docs/BUGS.md)
 
 > [!WARNING]
 > R8.2 的网盘和 BT 任务菜单中，“移除记录”可能同时删除应用内的已完成文件。请先另存并打开副本确认，暂时避开这项操作。
@@ -54,7 +54,7 @@
 
 [**R8.2 预发布**](https://github.com/kyring2701/Harmony-link-downloader/releases/tag/v0.8.0-r8.2) · 2026-12-31 · ARM64 · 66.9 MiB
 
-包内版本号为 `0.1.0-mini`，反馈时请附 Release 标签。
+此包在系统中仍显示为 `0.1.0-mini`，反馈时请附 Release 标签。
 
 修复直链断流反复重试、切页后下载误报失败和视频任务进度停滞，新增 8 种强调色。模拟器已验证本地 HTTP 断点续传。网盘、BT、站点登录和图集仍需在本版完整回归。[查看本版验证范围](docs/R8.2-Full-Review.md)
 
@@ -70,7 +70,7 @@
 
 ## 参与项目
 
-[提交问题](https://github.com/kyring2701/Harmony-link-downloader/issues/new) · [开发记录](docs/STATE.md) · [上游同步](docs/UPSTREAM.md)
+[提交问题](https://github.com/kyring2701/Harmony-link-downloader/issues/new/choose) · [开发记录](docs/STATE.md) · [上游同步](docs/UPSTREAM.md) · [发布规范](docs/RELEASING.md)
 
 独立社区移植，与华为、DeepSeek 无官方隶属关系。遵循 [GPL-3.0](LICENSE) 及[第三方许可](notices/)。
 

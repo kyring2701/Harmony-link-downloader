@@ -1,5 +1,7 @@
 # KNOWN_ISSUES — 已遇问题、原因与处理
 
+当前用户可见问题请先看 [R8.2 缺陷清单](BUGS.md)。下文保留历史排障记录。
+
 ## 模拟器 / 设备
 - **模拟器启动失败（已解决，勿重复踩坑）**：最初报 `Emulator: Error opening logfile ~/.Huawei/Emulator/deployed/mt/Log//qemu.log: Operation not permitted`（沙箱限制写 `~/.Huawei`；`snapshot invalid` 后自动冷启动属正常）。需要完整主机权限（本会话已切到 danger-full-access）并加载 `harmony-next` 技能用 `hvd_manager.py ... Emulator launch --name mt --image-root ~/Library/Huawei/Sdk --no-wait-target` 启动；启动中 `hvd` 可能报 `stale_hdc_target`，实际常已出现 `127.0.0.1:5555 Connected`，用 `hdc list targets -v` 确认。若报 already running 但无进程，先 `Emulator -stop mt -path ~/.Huawei/Emulator/deployed` 再启动。
 - **hdc 只有离线项/多目标**：`hdc list targets` 可能同时列出 `127.0.0.1:10100 Offline` 与 `127.0.0.1:5555 Connected`；脚本须过滤 Offline，命令显式 `-t 127.0.0.1:5555`。无在线目标时 `install_debug.sh`/`smoke_test.sh` 以 exit 2 退出。

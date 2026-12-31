@@ -1,4 +1,12 @@
-# STATE — 2026-12-29（基线 7f80bbd：FFmpeg 原生正式集成 + 媒体处理 + 全局限速/下载验收）
+# 开发状态
+
+## 2026-12-31 · R8.2 发布后复查
+
+版本基线 8f81f0c。当前优先排查 [H01–H04](BUGS.md)，尤其是移除记录请求同时删除成品。进度台账更新于 12 月 30 日，仅调整展示，不改变功能评分。补齐续传测试依赖。后续按[发布规范](RELEASING.md)记录证据。
+
+## 历史基线
+
+### STATE — 2026-12-29（基线 7f80bbd：FFmpeg 原生正式集成 + 媒体处理 + 全局限速/下载验收）
 
 > **2026-12-31 R8.2 FULL（模拟器实机验证，非真机）**：修复用户反馈的下载与任务控制链问题：下载中切任务页不再触发 `markInterrupted` 误标失败；失败/暂停任务可从更多菜单移除且重启不复活（仅删记录不删已完成文件）；Python 受控补丁 `patches/0004-bridge-download.patch` 为忽略 Range 的中途断流增加 12 轮/180 秒收敛预算并消除直链重复扩展名（`.mp4.mp4` → `.mp4`）；`TaskRow` + `@ObjectLink` 让任务进度原地实时刷新；解析输入区成功后收起，结果与下载操作不被键盘/导航遮挡。主题新增 8 个持久化强调色（默认 DeepSeek 蓝）、真实纯黑 OLED 主背景/表面层级、导航选中态按强调色切换及统一线性图标，外观页以真实导航/按钮/进度/开关/文字预览替代大色块。验证（最终安装 HAP，SHA-256 `6ac8ef9e6012a48cc006fb243b84eb89ada34d6d6fd80ebfa85ade58cc44b680`，70,135,697 bytes）：`upstream.py verify --hap` 通过（patches=4，zip/HAP `py-f20ca05ad21b`）；`test_upstream.py` 26/26；`test_r82_retry.py` 1/1、`test_r82_filename.py` 4/4、`test_task_lifecycle.mjs` 44 assertions；本地 HTTP 下载矩阵 10 类场景（5 个成功样本文件大小/SHA-256/任务增量 1 全部通过，404/403/429/500/503 显示明确错误且不建任务）；真实暂停 1,742,848 bytes 稳定 → 恢复实测 HTTP 206 Range 分段 → 完成 2,097,152 bytes，SHA-256 `3c631228…3bebb56372` 与 fixture 一致，最终名 `pausesafe.mp4`；主题脚本 11/11（浅色/深色/OLED 像素差异、8 强调色切换、重启持久化、恢复默认）；343 步混合导航压力 49 轮全部存活且预期 UI 正常。**未完成/未覆盖（不得视为通过）**：页面级可中断侧滑返回与回弹、可拖动底部面板、原生玻璃模糊/HdsTabs 材质透射、减少动态效果与玻璃偏好开关、录屏/连续关键帧、FPS/冷热启动首帧性能、300+ 全功能混合交互、50 项导航中仅 10 项有独立证据（T01–T04/T10/T12/T15/T21/T23/T35）；网盘/BT/登录、文件/播放器/图集、真实 B 站及仅音频/清晰度/选集均未在最终 HAP 回归；宿主机 Python 3.9 的 `test_consistency.py` 仍有 10 个环境错误（9×上游 PEP 701 f-string + 缺 yt-dlp）。`Index.ets` 未瘦身（本轮重构前 8760 行，修改后行数见 R8.2 报告）；未改上游主版本，仅维护 `patches/0004-bridge-download.patch`。详见 `docs/R8.2-Full-Review.md`、`remaining.md` 与最新 Release。
 

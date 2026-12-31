@@ -23,3 +23,6 @@ HarmonyOS NEXT 原生移植（ArkUI/ArkTS + C++ NAPI），目标是完整对齐�
 
 ## Token 与成本
 先 grep/符号定位再按需读区间；不读二进制、构建产物、完整依赖/日志/大 JSON；大输出落 `.build/logs`，只回摘要；不默认派生子代理重读仓库；不做无新证据的重复尝试。
+
+## 版本与审查
+更新用户日志、上传日志或发布前先读 docs/RELEASING.md。用户变化写入 docs/CHANGELOG.md，工程证据写入 docs/STATE.md，发布正文复制 docs/RELEASE_TEMPLATE.md 并填入实际数据。检查 docs/BUGS.md 的文件与流量风险，未实测项不标通过。保留既有发布记录，不自动公开发布。

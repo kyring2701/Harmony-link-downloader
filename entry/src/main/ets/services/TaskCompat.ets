@@ -224,6 +224,18 @@ export function normalizePanTask(raw: PanTaskView | null): PanTaskNormalizeResul
   raw.createdAt = safeNumber(raw.createdAt);
   raw.finishedAt = safeNumber(raw.finishedAt);
   raw.retryAt = safeNumber(raw.retryAt);
+  raw.pauseReason = raw.pauseReason === 'network' || raw.pauseReason === 'user' ? raw.pauseReason : '';
+  const rawTrackers = raw.trackers;
+  const trackers: string[] = [];
+  if (Array.isArray(rawTrackers)) {
+    for (let i = 0; i < rawTrackers.length; i++) {
+      const tr = rawTrackers[i];
+      if (typeof tr === 'string' && tr.length > 0 && trackers.indexOf(tr) < 0) {
+        trackers.push(tr);
+      }
+    }
+  }
+  raw.trackers = trackers;
   const rawOutputs = raw.outputs;
   const outputs: PanOutputFile[] = [];
   if (Array.isArray(rawOutputs)) {

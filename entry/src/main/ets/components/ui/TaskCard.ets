@@ -117,6 +117,14 @@ export struct TaskCard {
     if (this.row.task.state === DownloadTaskState.Failed) {
       return this.row.task.error.length > 0 ? this.row.task.error : '下载失败，可重试';
     }
+    if (this.row.task.state === DownloadTaskState.Paused) {
+      if (this.row.task.pauseReason === 'network' || this.row.task.autoPaused === true) {
+        return '网络策略已暂停 · 等待 Wi-Fi / 有线恢复';
+      }
+      if (this.row.task.pauseReason === 'user') {
+        return '已手动暂停';
+      }
+    }
     if (this.row.task.state === DownloadTaskState.Completed) {
       const size = this.sizeSummary();
       return '已完成' + (size.length > 0 ? ' · ' + size : '') + ' · ' + this.timeLabel();

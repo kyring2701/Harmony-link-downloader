@@ -9,7 +9,7 @@ import {
   PanOpenShareParams, PanProgressData, PanProgressItem, PanQRPoll, PanQRView,
   PanRemovalReport, PanSettings, PanShareLink, PanTaskView, PanTasksData,
   PanXunleiWeb, PanLoginTokenParams, PanListTreeParams, PanXunleiReplyParams, PanCaptchaItem,
-  PanSaveSettingsParams, PanStageNote, PanStageNoteParams, PanManyIdsParams
+  PanSaveSettingsParams, PanStageNote, PanStageNoteParams, PanManyIdsParams, PanTrackerParams
 } from '../models/PanModels';
 import { PanBridge } from './PanBridge';
 import { TaskBoundary, normalizePanTask, shouldAcceptGoProgress } from './TaskCompat';
@@ -476,6 +476,15 @@ export class PanService {
     }
   }
 
+  /** 同步引擎级网络门禁；同时更新持久标记，冷启动在 Go Start 之前读取。 */
+  async setNetworkBlocked(blocked: boolean): Promise<void> {
+    if (!this.ready) {
+      return;
+    }
+    const p: Record<string, boolean> = { 'blocked': blocked };
+    await this.call('setNetworkBlocked', p, 8000);
+  }
+
   private assertProviderOpen(provider: string): void {
     if (!Capabilities.providerAllowed(provider)) {
       throw new Error('该平台暂缓开放或尚未完成兼容: ' + provider);
@@ -578,6 +587,17 @@ export class PanService {
   async resumeTask(id: string): Promise<void> {
     const p: PanIdParams = { id: id };
     await this.call('resume', p, 10000);
+  }
+
+  /** 按任务设置 BT Tracker：多行、去重、上限由 Go 引擎规范化；运行中的种子热更新并持久化。 */
+  async setTaskTrackers(id: string, trackers: string[]): Promise<void> {
+    const p: PanTrackerParams = { id: id, trackers: trackers };
+    const raw = await this.call('setTrackers', p, 15000);
+    const norm = normalizePanTask(raw as PanTaskView);
+    if (norm.valid && norm.task !== null) {
+      this.tasks.set(norm.task.id, norm.task);
+      this.emitChanged();
+    }
   }
 
   /** 原版批量暂停（队列/重登交接场景共用协议）。 */

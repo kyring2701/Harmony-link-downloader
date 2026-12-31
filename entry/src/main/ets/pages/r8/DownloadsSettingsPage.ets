@@ -22,6 +22,62 @@ export struct DownloadsSettingsPage {
   onAudioOnly: (value: boolean) => void = (value: boolean) => {};
   onAudioQuality: (value: string) => void = (value: string) => {};
   onSpeedIndex: (index: number) => void = (index: number) => {};
+  onSpeedLimit: (kb: number) => void = (kb: number) => {};
+  @State speedUnit: string = 'KB/s';
+  @State speedDraftKB: number = 0;
+  @State speedText: string = '0';
+
+  aboutToAppear(): void {
+    this.speedDraftKB = Math.max(0, Math.floor(this.speedLimitKB));
+    this.speedUnit = this.speedDraftKB >= 1024 ? 'MB/s' : 'KB/s';
+    this.speedText = this.formatSpeedInput(this.speedDraftKB);
+  }
+
+  private formatSpeedInput(kb: number): string {
+    if (kb <= 0) {
+      return '0';
+    }
+    if (this.speedUnit === 'MB/s') {
+      const rounded = Math.round(kb / 1024 * 100) / 100;
+      return rounded.toString();
+    }
+    return Math.round(kb).toString();
+  }
+
+  private speedLabel(kb: number): string {
+    if (kb <= 0) {
+      return '不限速';
+    }
+    const mb = kb / 1024;
+    if (mb >= 1 && Math.floor(mb * 100) === mb * 100) {
+      return mb.toString() + ' MB/s';
+    }
+    return kb.toString() + ' KB/s';
+  }
+
+  private applySpeedInput(): void {
+    const raw = parseFloat(this.speedText);
+    if (isNaN(raw) || raw < 0) {
+      this.speedText = this.formatSpeedInput(this.speedDraftKB);
+      return;
+    }
+    const kb = this.speedUnit === 'MB/s' ? raw * 1024 : raw;
+    this.commitSpeed(kb);
+  }
+
+  private commitSpeed(kb: number): void {
+    let next = Math.max(0, Math.round(kb));
+    if (next > 1048576) {
+      next = 1048576;
+    }
+    // 双引擎同时活动时按 total/2 拆分；1 KB/s 会被拆成 0（Go 把 0 当作不限速），自定义值最小 2 KB/s。
+    if (next > 0 && next < 2) {
+      next = 2;
+    }
+    this.speedDraftKB = next;
+    this.speedText = this.formatSpeedInput(next);
+    this.onSpeedLimit(next);
+  }
 
   private resChoices(): ChipChoice[] {
     const out: ChipChoice[] = [];
@@ -83,20 +139,67 @@ export struct DownloadsSettingsPage {
           this.onBack();
         } })
         SettingGroup({ title: '全局限速', caption: '视频、网盘、磁力与种子任务共享总限速；保存后立即协调各引擎。' }) {
-          Column({ space: 8 }) {
-            Row({ space: 10 }) {
-              Text('下载与上传总速度')
+          Column({ space: 10 }) {
+            Row({ space: 8 }) {
+              Text('当前：' + this.speedLabel(this.speedLimitKB))
                 .fontSize(Type.small)
                 .fontColor($r('app.color.ds_text_primary'))
                 .layoutWeight(1)
-              Select(this.speedOptions())
-                .selected(this.speedIndex())
-                .value(this.speedOptions()[this.speedIndex()].value)
-                .font({ size: 12 })
+              Button('不限速')
+                .height(30)
+                .fontSize(11)
+                .fontColor($r('app.color.ds_primary_text'))
+                .backgroundColor($r('app.color.ds_selected_bg'))
+                .onClick(() => {
+                  this.speedUnit = 'KB/s';
+                  this.commitSpeed(0);
+                })
+            }
+            .width('100%')
+            Slider({ value: this.speedDraftKB, min: 0, max: 20480, step: 64, style: SliderStyle.OutSet })
+              .width('100%')
+              .blockColor($r('app.color.ds_primary'))
+              .trackColor($r('app.color.ds_selected_bg'))
+              .selectedColor($r('app.color.ds_primary'))
+              .showTips(true)
+              .onChange((value: number, mode: SliderChangeMode) => {
+                const next = Math.round(value);
+                this.speedDraftKB = next;
+                this.speedText = this.formatSpeedInput(next);
+                if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+                  this.commitSpeed(next);
+                }
+              })
+            Row({ space: 8 }) {
+              TextInput({ text: this.speedText, placeholder: '0 表示不限速' })
+                .type(InputType.Number)
+                .height(38)
+                .fontSize(13)
                 .fontColor($r('app.color.ds_text_primary'))
                 .backgroundColor($r('app.color.ds_input_bg'))
-                .onSelect((index: number) => {
-                  this.onSpeedIndex(index);
+                .layoutWeight(1)
+                .onChange((value: string) => {
+                  this.speedText = value;
+                })
+                .onSubmit(() => {
+                  this.applySpeedInput();
+                })
+              Button(this.speedUnit)
+                .height(38)
+                .fontSize(12)
+                .fontColor($r('app.color.ds_primary_text'))
+                .backgroundColor($r('app.color.ds_selected_bg'))
+                .onClick(() => {
+                  this.speedUnit = this.speedUnit === 'KB/s' ? 'MB/s' : 'KB/s';
+                  this.speedText = this.formatSpeedInput(this.speedDraftKB);
+                })
+              Button('应用')
+                .height(38)
+                .fontSize(12)
+                .fontColor($r('app.color.ds_on_primary'))
+                .backgroundColor($r('app.color.ds_primary'))
+                .onClick(() => {
+                  this.applySpeedInput();
                 })
             }
             .width('100%')

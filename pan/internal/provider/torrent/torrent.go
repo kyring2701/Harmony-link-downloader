@@ -81,6 +81,7 @@ type Manager struct {
 	started time.Time       // client 是什么时候启动的
 	closed  bool
 	running map[metainfo.Hash]bool // 正在下载的种子（同一个种子同时只能有一个任务）
+	live    map[metainfo.Hash]*torrent.Torrent // 正在下载的种子句柄，用于热更新 Tracker 列表
 	recent  []recentPeers          // 刚才连通过的公开做种端，切换到下载时优先重连，不写入磁盘
 
 	limit          *rate.Limiter // 下载限速，所有种子共用
@@ -104,7 +105,7 @@ func New(dataDir string, httpClient *http.Client) *Manager {
 		httpClient = http.DefaultClient
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Manager{dir: filepath.Join(dataDir, "torrent"), http: httpClient, running: map[metainfo.Hash]bool{},
+	return &Manager{dir: filepath.Join(dataDir, "torrent"), http: httpClient, running: map[metainfo.Hash]bool{}, live: map[metainfo.Hash]*torrent.Torrent{},
 		trackerCtx: ctx, stopTrackers: cancel,
 		// 先让冷启动的路由表有机会收到回复，最后一次仍留到约两分钟时。
 		dhtRetryDelays: [3]time.Duration{5 * time.Second, 25 * time.Second, 90 * time.Second},
@@ -564,8 +565,9 @@ func (s *session) DownloadNote() string { return "" }
 
 // taskSource 是保存在下载任务里的信息：哪个种子、勾选了哪些文件。
 type taskSource struct {
-	IH    string `json:"ih"`
-	Files []int  `json:"files"`
+	IH       string   `json:"ih"`
+	Files    []int    `json:"files"`
+	Trackers []string `json:"trackers,omitempty"`
 }
 
 func (s *session) TaskSource(e share.Entry) (json.RawMessage, error) {
@@ -623,6 +625,60 @@ func (r *Resolver) SetSpeedLimit(bytesPerSec int64) {
 	} else {
 		r.m.limit.SetLimit(rate.Limit(bytesPerSec))
 	}
+}
+
+// SetTaskTrackers 实现 queue.TrackerSetter：编辑后立即更新运行中的种子（热更新）；未运行的任务在下次 Resolve 时生效。
+func (r *Resolver) SetTaskTrackers(raw json.RawMessage, trackers []string) error {
+	var src taskSource
+	if err := json.Unmarshal(raw, &src); err != nil {
+		return nil
+	}
+	var ih metainfo.Hash
+	if err := ih.FromHexString(src.IH); err != nil {
+		return nil
+	}
+	r.m.applyLiveTrackers(ih, trackers)
+	return nil
+}
+
+// applyLiveTrackers 用「种子自身 Tracker + 用户自定义 Tracker + 公开 Tracker（非私有）」重建运行中种子的 Tracker 列表。
+// 私有种子只保留种子自身与用户填写的 Tracker，绝不注入公共源。
+func (m *Manager) applyLiveTrackers(ih metainfo.Hash, user []string) {
+	m.mu.Lock()
+	t := m.live[ih]
+	m.mu.Unlock()
+	if t == nil {
+		return
+	}
+	list := make([][]string, 0, len(user)+4)
+	private := false
+	mi, err := m.loadCached(ih)
+	if err == nil {
+		if info, e := mi.UnmarshalInfo(); e == nil && isPrivate(&info) {
+			private = true
+			list = append(list, m.privateTrackers(mi.UpvertedAnnounceList())...)
+		} else {
+			list = append(list, mi.UpvertedAnnounceList()...)
+		}
+	}
+	for _, tr := range user {
+		if tr != "" {
+			list = append(list, []string{tr})
+		}
+	}
+	if !private && !m.noTrackers {
+		if pub, _ := m.trackers(); len(pub) > 0 {
+			list = append(list, pub)
+		}
+	}
+	m.trackerMu.Lock()
+	defer m.trackerMu.Unlock()
+	select {
+	case <-t.Closed():
+		return
+	default:
+	}
+	t.ModifyTrackers(list)
 }
 
 // Resolve 给队列一个「平台自己写文件」的下载源（engine.Source.Fetch）。
@@ -694,7 +750,7 @@ func (r *Resolver) Resolve(_ context.Context, raw json.RawMessage, _ bool) (*eng
 		Size:          size,
 		FileName:      named(&info).BestName(),
 		Fetch: func(ctx context.Context, path string, report func(engine.FetchProgress)) error {
-			return r.m.fetch(ctx, mi, &info, src.Files, size, path, report)
+			return r.m.fetch(ctx, mi, &info, src.Files, size, path, report, src.Trackers)
 		},
 		// BT 的每一块数据收到时都按种子里的哈希校验过了
 		Verify:     func(context.Context, string) error { return nil },
@@ -712,7 +768,7 @@ func layout(info *metainfo.Info, path string) (baseDir string, rel func(i int) s
 }
 
 func (m *Manager) fetch(ctx context.Context, mi *metainfo.MetaInfo, info *metainfo.Info, sel []int, size int64,
-	path string, report func(engine.FetchProgress)) error {
+	path string, report func(engine.FetchProgress), userTrackers []string) error {
 	ih := infoKey(mi, info)
 	m.mu.Lock()
 	if m.running[ih] {
@@ -724,6 +780,7 @@ func (m *Manager) fetch(ctx context.Context, mi *metainfo.MetaInfo, info *metain
 	defer func() {
 		m.mu.Lock()
 		delete(m.running, ih)
+		delete(m.live, ih)
 		m.mu.Unlock()
 	}()
 
@@ -775,7 +832,15 @@ func (m *Manager) fetch(ctx context.Context, mi *metainfo.MetaInfo, info *metain
 	if err != nil {
 		return fmt.Errorf("添加种子失败：%w", err)
 	}
+	m.mu.Lock()
+	m.live[ih] = t
+	m.mu.Unlock()
 	defer func() {
+		m.mu.Lock()
+		if m.live[ih] == t {
+			delete(m.live, ih)
+		}
+		m.mu.Unlock()
 		m.dropTorrent(t)
 		waitClosed(t)
 	}()
@@ -794,6 +859,9 @@ func (m *Manager) fetch(ctx context.Context, mi *metainfo.MetaInfo, info *metain
 		m.reconnect(ih, t)
 		m.addTrackers(t)
 		m.retryDHT(ctx, cl, t, ih, false)
+	}
+	if len(userTrackers) > 0 {
+		m.applyLiveTrackers(ih, userTrackers)
 	}
 	select {
 	case <-t.GotInfo():

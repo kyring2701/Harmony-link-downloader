@@ -109,7 +109,7 @@ export class ExportService {
     }
   }
 
-  static async exportFiles(files: string[], subs: SubFile[], title: string, directory: string): Promise<ExportedPaths> {
+  static async exportFiles(files: string[], subs: SubFile[], title: string, directory: string, preserveNames: boolean = false): Promise<ExportedPaths> {
     const baseDir = directory.endsWith('/') ? directory.substring(0, directory.length - 1) : directory;
     if (baseDir.length === 0) {
       return { paths: '', error: '' };
@@ -131,7 +131,7 @@ export class ExportService {
         const src = files[i];
         const slash = src.lastIndexOf('/');
         let name = slash >= 0 ? src.substring(slash + 1) : src;
-        if (i === 0 && title.length > 0 && files.length === 1) {
+        if (i === 0 && title.length > 0 && files.length === 1 && !preserveNames) {
           const dot = name.lastIndexOf('.');
           const ext = dot >= 0 ? name.substring(dot) : '';
           let safe = title.replace(/[\\/:*?"<>|]/g, '_').trim();

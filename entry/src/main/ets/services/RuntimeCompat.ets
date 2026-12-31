@@ -76,6 +76,7 @@ interface RawParse extends RawVideo {
   error?: Object; body?: Object; act?: Object; videos?: Object; playlist?: Object;
   files?: Object; task_dir?: Object; note?: Object; cancelled?: Object; tag?: Object;
   index?: Object; choice?: Object; resumed?: Object; resumeMode?: Object;
+  gallery?: Object; numbers?: Object; count?: Object; images?: Object; ext?: Object; subs?: Object;
 }
 
 interface RawSub { path?: Object; lang?: Object; name?: Object; ext?: Object; title?: Object; }
@@ -180,7 +181,7 @@ const VIDEO_KNOWN_KEYS: string[] = [
 ];
 const PARSE_KNOWN_KEYS: string[] = VIDEO_KNOWN_KEYS.concat([
   'error', 'body', 'act', 'videos', 'playlist', 'files', 'task_dir', 'note', 'cancelled', 'tag',
-  'index', 'choice', 'resumed', 'resumeMode'
+  'index', 'choice', 'resumed', 'resumeMode', 'subs', 'numbers', 'count', 'images', 'ext'
 ]);
 
 /** 保留原版新增/未知字段（JSON 可序列化值），不参与业务判断也不丢弃。 */
@@ -574,23 +575,56 @@ function normalizeDownloadData(raw: Object | null | undefined, warnings: string[
     const subsIn = r.subs as Object[];
     const subs: SubFile[] = [];
     for (let i = 0; i < subsIn.length; i++) {
-      if (!isObj(subsIn[i])) {
+      const item = subsIn[i];
+      if (typeof item === 'string') {
+        const path = item as string;
+        if (path.length > 0) {
+          const slash = path.lastIndexOf('/');
+          const name = slash >= 0 ? path.substring(slash + 1) : path;
+          const dot = name.lastIndexOf('.');
+          subs.push({ path: path, name: name, lang: '', ext: dot > 0 ? name.substring(dot + 1) : '' });
+        }
+        continue;
+      }
+      if (!isObj(item)) {
         warnings.push('忽略无效字幕项 #' + (i + 1).toString());
         continue;
       }
-      const subRaw = subsIn[i] as RawSub;
+      const subRaw = item as RawSub;
       if (typeof subRaw.path === 'string' && (subRaw.path as string).length > 0) {
         const sub: SubFile = {};
         sub.path = subRaw.path;
         const rawName = typeof subRaw.name === 'string' ? subRaw.name : subRaw.title;
-        sub.name = typeof rawName === 'string' ? rawName : '';
-        sub.lang = typeof subRaw.lang === 'string' ? subRaw.lang : '';
-        sub.ext = typeof subRaw.ext === 'string' ? subRaw.ext : '';
+        const fallbackName = (subRaw.path as string).substring((subRaw.path as string).lastIndexOf('/') + 1);
+        sub.name = typeof rawName === 'string' && (rawName as string).length > 0 ? rawName as string : fallbackName;
+        sub.lang = typeof subRaw.lang === 'string' ? subRaw.lang as string : '';
+        const fallbackExt = fallbackName.lastIndexOf('.') > 0 ? fallbackName.substring(fallbackName.lastIndexOf('.') + 1) : '';
+        sub.ext = typeof subRaw.ext === 'string' ? subRaw.ext as string : fallbackExt;
         subs.push(sub);
       }
     }
     out.subFiles = subs;
   }
+  out.artifactGallery = asBool(r.gallery, false);
+  if (r.numbers !== undefined && r.numbers !== null) {
+    if (!Array.isArray(r.numbers)) {
+      throw new Error('下载结果协议不兼容: numbers 必须是数组');
+    }
+    const nums: number[] = [];
+    const rawNums = r.numbers as Object[];
+    for (let i = 0; i < rawNums.length; i++) {
+      if (typeof rawNums[i] !== 'number' || !Number.isFinite(rawNums[i] as number)) {
+        throw new Error('下载结果协议不兼容: numbers 仅允许数字');
+      }
+      nums.push(rawNums[i] as number);
+    }
+    out.galleryNumbers = nums;
+  } else {
+    out.galleryNumbers = [];
+  }
+  out.galleryCount = asNumber(r.count, 0);
+  out.imageCount = asNumber(r.images, 0);
+  out.artifactExt = asString(r.ext, '');
   if (r.error !== undefined && r.error !== null && typeof r.error !== 'string') {
     throw new Error('下载结果协议不兼容: error 必须是字符串');
   }

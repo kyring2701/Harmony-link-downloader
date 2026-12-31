@@ -50,6 +50,7 @@ export struct TasksPage {
   onPanPause: (task: PanTaskView) => void = (task: PanTaskView) => {};
   onPanResume: (task: PanTaskView) => void = (task: PanTaskView) => {};
   onPanRemove: (task: PanTaskView) => void = (task: PanTaskView) => {};
+  onPanDeleteFile: (task: PanTaskView) => void = (task: PanTaskView) => {};
   onPanRetry: () => void = () => {};
   onPanClear: () => void = () => {};
   onOpenSpeed: () => void = () => {};
@@ -276,6 +277,9 @@ export struct TasksPage {
       items.push({ value: '重试', action: () => { this.onPanResume(t); } });
     }
     items.push({ value: '移除记录', action: () => { this.onPanRemove(t); } });
+    if (t.status === 'completed') {
+      items.push({ value: '删除任务与文件…', action: () => { this.onPanDeleteFile(t); } });
+    }
     return items;
   }
 

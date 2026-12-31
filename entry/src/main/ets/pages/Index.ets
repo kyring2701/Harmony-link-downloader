@@ -252,6 +252,10 @@ struct Index {
   @State panNotice: string = '';
   @State panVersion: string = '';
   @State panTasks: PanTaskView[] = [];
+  @State trackerTaskId: string = '';
+  @State trackerDraft: string = '';
+  @State trackerNotice: string = '';
+  @State trackerBusy: boolean = false;
   @State panAccounts: PanAccount[] = [];
   @State panSettings: PanSettings = {
     downloadDir: '', maxConcurrent: 2, connsPerTask: 8, speedLimitKB: 0,
@@ -348,7 +352,7 @@ struct Index {
   @State fileSearchOpen: boolean = false;
   @State pageReturn: string = 'home';
   @State returnSection: string = '';
-  private panAutoPausedByNetwork: boolean = false;
+  private panAutoPausedIds: Set<string> = new Set<string>();
   private timer: number = -1;
   private activeKey: string = '';
   private bridge: PythonBridge = new PythonBridge();
@@ -580,23 +584,71 @@ struct Index {
     this.networkIsWifi = snap.known && snap.connected && snap.wifi;
     const wifiOnly = this.wifiOnly || this.dataSaver;
     const blocked = !wifiOnlyAllows(snap, wifiOnly);
-    const notice = networkPolicyNotice(snap, wifiOnly);
+    const notice = networkPolicyNotice(snap, wifiOnly, this.dataSaver);
     const changed = this.networkBlockedNotice !== notice;
+    if ((snap.errorCode ?? '').length > 0 && changed) {
+      console.info('[network] kind=' + (snap.kind ?? 'unknown') + ' code=' + snap.errorCode);
+    }
     this.networkBlockedNotice = blocked ? notice : '';
     const wasBlocked = this.networkBlocked;
     this.networkBlocked = blocked;
     this.service.setNetworkBlocked(blocked, notice);
     if (blocked && changed) {
       if (this.panReady) {
-        this.panAutoPausedByNetwork = this.panActiveCount() > 0;
-        this.panPauseAll();
+        this.panNoteAutoPaused();
+        this.pan.setNetworkBlocked(true).catch(() => {});
       }
-    } else if (!blocked && wasBlocked && this.panAutoPausedByNetwork) {
-      this.panAutoPausedByNetwork = false;
-      if (this.panReady && this.panPersistedTotal > 0) {
-        this.panResumeAll();
+    } else if (!blocked && wasBlocked) {
+      if (this.panReady) {
+        this.pan.setNetworkBlocked(false).then(() => {
+          this.panResumeAutoPaused();
+        }).catch(() => {});
       }
     }
+  }
+
+  /** 只记录门禁前处于活动/待重试状态的任务，已手动暂停的任务不会自动恢复。 */
+  private panNoteAutoPaused(): void {
+    const list = this.pan.taskList();
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i];
+      if (t.status === 'running' || t.status === 'queued' || (t.status === 'failed' && (t.retryAt ?? 0) > 0)) {
+        this.panAutoPausedIds.add(t.id);
+      }
+    }
+  }
+
+  private panResumeAutoPaused(): void {
+    if (this.networkBlocked) {
+      return;
+    }
+    const ids: string[] = [];
+    this.panAutoPausedIds.forEach((id: string) => { ids.push(id); });
+    const list = this.pan.taskList();
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].status === 'paused' && list[i].pauseReason === 'network' && ids.indexOf(list[i].id) < 0) {
+        ids.push(list[i].id);
+      }
+    }
+    this.panAutoPausedIds.clear();
+    for (let i = 0; i < ids.length; i++) {
+      const t = this.panTaskById(ids[i]);
+      if (t && (t.status === 'paused' || t.status === 'failed')) {
+        this.pan.resumeTask(ids[i]).then(() => {
+          this.panTasks = this.pan.taskList();
+          this.service.refreshBackground();
+        }).catch(() => {});
+      }
+    }
+  }
+
+  private panTaskById(id: string): PanTaskView | null {
+    for (let i = 0; i < this.panTasks.length; i++) {
+      if (this.panTasks[i].id === id) {
+        return this.panTasks[i];
+      }
+    }
+    return null;
   }
 
   private bindService(): void {
@@ -1420,8 +1472,10 @@ struct Index {
       return;
     }
     const chosen = (info.options ?? [])[optIndex];
-    if (this.dataSaver && !this.networkIsWifi) {
-      this.status = '省流量模式：当前网络下所有下载等待 Wi-Fi，连接 Wi-Fi 后自动继续';
+    this.refreshNetworkPolicy(true);
+    if (this.networkBlocked) {
+      this.status = (this.networkBlockedNotice.length > 0 ? this.networkBlockedNotice : '当前网络策略受限，') +
+        '；未创建新下载任务';
       return;
     }
     this.files = [];
@@ -1641,7 +1695,21 @@ struct Index {
       }
     };
     p.onTaskRemoved = () => {
-      this.panTasks = p.taskList();
+      const alive: Set<string> = new Set<string>();
+      const now = p.taskList();
+      for (let i = 0; i < now.length; i++) {
+        alive.add(now[i].id);
+      }
+      const stale: string[] = [];
+      this.panAutoPausedIds.forEach((id: string) => {
+        if (!alive.has(id)) {
+          stale.push(id);
+        }
+      });
+      for (let i = 0; i < stale.length; i++) {
+        this.panAutoPausedIds.delete(stale[i]);
+      }
+      this.panTasks = now;
       this.service.refreshBackground();
       this.syncSpeedBudget();
     };
@@ -1738,7 +1806,10 @@ struct Index {
    * 不重写下载器，只调用两边已有的限速接口；运行时预算不落盘，重启后由设置恢复。
    */
   private syncSpeedBudget(force: boolean = false): void {
-    const total = Math.max(0, Math.floor(this.speedLimitKB));
+    let total = Math.max(0, Math.floor(this.speedLimitKB));
+    if (total > 0 && total < 2) {
+      total = 2;
+    }
     const pyActive = this.ready && this.service.busy;
     const goActive = this.panReady && this.panActiveCount() > 0;
     let py = total;
@@ -1778,8 +1849,15 @@ struct Index {
   }
 
   private panSpeedLabel(): string {
-    const labels: string[] = ['不限速', '256 KB/s', '512 KB/s', '1 MB/s', '2 MB/s', '5 MB/s', '10 MB/s', '20 MB/s'];
-    return labels[this.panSpeedIndex()];
+    const kb = Math.max(0, Math.floor(this.speedLimitKB));
+    if (kb <= 0) {
+      return '不限速';
+    }
+    const mb = kb / 1024;
+    if (mb >= 1 && Math.floor(mb * 100) === mb * 100) {
+      return mb.toString() + ' MB/s';
+    }
+    return kb.toString() + ' KB/s';
   }
 
   private async panChangeSpeed(index: number): Promise<void> {
@@ -1787,7 +1865,19 @@ struct Index {
     if (index < 0 || index >= limits.length) {
       return;
     }
-    const kb = limits[index];
+    await this.panChangeSpeedKB(limits[index]);
+  }
+
+  /** 接受滑块、数值输入（KB/s 或 MB/s）与不限速的自定义总限速；保存后立即向两引擎下发新预算。 */
+  private async panChangeSpeedKB(input: number): Promise<void> {
+    let kb = Math.max(0, Math.round(input));
+    if (kb > 1048576) {
+      kb = 1048576;
+    }
+    // 双引擎同时活动时按 total/2 拆分，1 KB/s 会让 Go 拿到 0（代表不限速）；自定义值最小 2 KB/s。
+    if (kb > 0 && kb < 2) {
+      kb = 2;
+    }
     if (!Capabilities.settingAccepts('speedLimitKB', kb)) {
       this.speedLimitNotice = '不支持的限速设置';
       return;
@@ -1837,6 +1927,18 @@ struct Index {
       if (!fs.accessSync(dir)) {
         fs.mkdirSync(dir, true);
       }
+      const panDir = this.filesDirPath + '/pan-engine';
+      if (!fs.accessSync(panDir)) {
+        fs.mkdirSync(panDir, true);
+      }
+      const flag = panDir + '/network-blocked.flag';
+      if (this.networkBlocked) {
+        const f = fs.openSync(flag, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+        fs.writeSync(f.fd, '1\n');
+        fs.closeSync(f);
+      } else if (fs.accessSync(flag)) {
+        fs.unlinkSync(flag);
+      }
       await this.pan.ensureStarted(ctx, this.filesDirPath, dir, '1.0.0');
       this.panReady = this.pan.ready;
       this.panVersion = this.pan.version;
@@ -1881,6 +1983,12 @@ struct Index {
   }
 
   private async handleGoInput(raw: string): Promise<void> {
+    this.refreshNetworkPolicy(true);
+    if (this.networkBlocked) {
+      this.status = (this.networkBlockedNotice.length > 0 ? this.networkBlockedNotice : '当前网络策略受限，') +
+        '；请连接 Wi-Fi 或有线网络后重试';
+      return;
+    }
     this.status = '正在识别网盘 / 磁力 / 种子链接…';
     const ok = await this.panEnsureStarted();
     if (!ok) {
@@ -2212,6 +2320,12 @@ struct Index {
   }
 
   private async panAddSelected(): Promise<void> {
+    this.refreshNetworkPolicy(true);
+    if (this.networkBlocked) {
+      this.panNotice = (this.networkBlockedNotice.length > 0 ? this.networkBlockedNotice : '当前网络策略受限，') +
+        '；未加入新任务';
+      return;
+    }
     if (this.panAdding || this.panLoading) {
       return;
     }
@@ -2392,7 +2506,92 @@ struct Index {
     if (t.status === 'running' && t.phase.length > 0) {
       return t.phase;
     }
+    if (t.status === 'paused' && (this.panAutoPausedIds.has(t.id) || t.pauseReason === 'network')) {
+      return '网络策略已暂停 · 等待 Wi-Fi / 有线';
+    }
+    if (t.status === 'paused') {
+      return '已手动暂停';
+    }
     return panStatusLabel(t.status);
+  }
+
+  private normalizeTrackerDraft(text: string): string[] {
+    const lines: string[] = text.replace(/\r/g, '\n').split('\n');
+    const out: string[] = [];
+    for (let i = 0; i < lines.length; i++) {
+      const raw = lines[i].trim();
+      if (raw.length === 0) {
+        continue;
+      }
+      const lower = raw.toLowerCase();
+      const schemeEnd = lower.indexOf('://');
+      if (schemeEnd <= 0) {
+        continue;
+      }
+      const scheme = lower.substring(0, schemeEnd);
+      if (scheme !== 'udp' && scheme !== 'http' && scheme !== 'https') {
+        continue;
+      }
+      const rest = raw.substring(schemeEnd + 3);
+      if (rest.length === 0 || rest.indexOf('/') === 0) {
+        continue;
+      }
+      if (out.indexOf(raw) < 0) {
+        out.push(raw);
+      }
+      if (out.length >= 100) {
+        break;
+      }
+    }
+    return out;
+  }
+
+  private async saveTaskTrackers(t: PanTaskView): Promise<void> {
+    if (this.trackerBusy) {
+      return;
+    }
+    const list = this.normalizeTrackerDraft(this.trackerDraft);
+    this.trackerBusy = true;
+    this.trackerNotice = '正在保存并下发到 BT 引擎…';
+    try {
+      if (this.panReady) {
+        await this.pan.setTaskTrackers(t.id, list);
+      }
+      this.panTasks = this.pan.taskList();
+      this.trackerDraft = list.join('\n');
+      this.trackerNotice = list.length > 0 ? ('已应用 ' + list.length.toString() + ' 个 Tracker（去重后）') : '已清空自定义 Tracker，恢复默认公开列表';
+    } catch (e) {
+      const err = e as Error;
+      this.trackerNotice = '保存 Tracker 失败：' + (err.message ?? String(e));
+    }
+    this.trackerBusy = false;
+  }
+
+  private async removeTaskTracker(t: PanTaskView, target: string): Promise<void> {
+    if (this.trackerBusy) {
+      return;
+    }
+    const cur: string[] = t.trackers ?? [];
+    const next: string[] = [];
+    for (let i = 0; i < cur.length; i++) {
+      if (cur[i] !== target) {
+        next.push(cur[i]);
+      }
+    }
+    this.trackerBusy = true;
+    this.trackerNotice = '正在删除并下发到 BT 引擎…';
+    try {
+      if (this.panReady) {
+        await this.pan.setTaskTrackers(t.id, next);
+      }
+      this.panTasks = this.pan.taskList();
+      this.trackerDraft = next.join('\n');
+      this.trackerNotice = '已删除该 Tracker 并应用';
+    } catch (e) {
+      const err = e as Error;
+      this.trackerNotice = '删除 Tracker 失败：' + (err.message ?? String(e));
+    }
+    this.trackerBusy = false;
   }
 
   private async panPauseTask(t: PanTaskView): Promise<void> {
@@ -2400,6 +2599,7 @@ struct Index {
       return;
     }
     this.panBusyTaskId = t.id;
+    this.panAutoPausedIds.delete(t.id);
     try {
       await this.pan.pauseTask(t.id);
       this.panNotice = '已暂停：' + t.name;
@@ -2413,10 +2613,17 @@ struct Index {
   }
 
   private async panResumeTask(t: PanTaskView): Promise<void> {
+    this.refreshNetworkPolicy(true);
+    if (this.networkBlocked) {
+      this.panNotice = (this.networkBlockedNotice.length > 0 ? this.networkBlockedNotice : '当前网络策略受限，') +
+        '；等待 Wi-Fi 或有线网络后再继续';
+      return;
+    }
     if (t.id === this.panBusyTaskId) {
       return;
     }
     this.panBusyTaskId = t.id;
+    this.panAutoPausedIds.delete(t.id);
     try {
       await this.pan.resumeTask(t.id);
       this.panNotice = (t.status === 'failed' ? '已重试：' : '已继续：') + t.name;
@@ -2431,18 +2638,56 @@ struct Index {
     }
   }
 
-  private async panRemoveTask(t: PanTaskView): Promise<void> {
+  private panRequestRemove(t: PanTaskView): void {
+    if (t.id === this.panBusyTaskId) {
+      return;
+    }
+    if (t.status === 'completed') {
+      this.panRemoveTask(t, false);
+      return;
+    }
+    AlertDialog.show({
+      title: '移除未完成任务',
+      message: '将取消并移除“' + t.name + '”的任务记录，同时清理该任务尚未完成的沙盒临时文件；已导出的副本和其他任务文件不会受影响。',
+      primaryButton: { value: '取消', action: () => {} },
+      secondaryButton: {
+        value: '移除记录',
+        action: () => { this.panRemoveTask(t, false); }
+      }
+    });
+  }
+
+  private panRequestDelete(t: PanTaskView): void {
+    if (t.id === this.panBusyTaskId) {
+      return;
+    }
+    AlertDialog.show({
+      title: '删除任务与文件',
+      message: '将取消“' + t.name + '”并永久删除该任务在沙盒中的下载文件及任务记录，此操作不可撤销；已导出或另存的副本不受影响。',
+      primaryButton: { value: '取消', action: () => {} },
+      secondaryButton: {
+        value: '删除任务与文件',
+        action: () => { this.panRemoveTask(t, true); }
+      }
+    });
+  }
+
+  private async panRemoveTask(t: PanTaskView, deleteFile: boolean): Promise<void> {
     if (t.id === this.panBusyTaskId) {
       return;
     }
     this.panBusyTaskId = t.id;
     try {
-      const report: PanRemovalReport = await this.pan.removeTasks([t.id], true);
-      let msg = '已取消任务并清理其沙盒临时文件（已导出的副本不受影响）：' + t.name;
-      if (report.deleted > 0) {
-        msg = '已删除任务及其沙盒文件（已导出的副本不受影响）：' + t.name;
-      } else if (report.failed > 0) {
-        msg = '任务已取消，但有 ' + report.failed.toString() + ' 个沙盒文件清理失败（已导出的副本不受影响）';
+      const wasCompleted = t.status === 'completed';
+      const report: PanRemovalReport = await this.pan.removeTasks([t.id], deleteFile);
+      let msg = deleteFile ? '已删除任务及其沙盒文件（已导出的副本不受影响）：' + t.name :
+        '已移除任务记录（沙盒文件与已导出的副本仍保留）：' + t.name;
+      if (!deleteFile && !wasCompleted) {
+        msg = report.deleted > 0 ? '已移除未完成任务并清理其沙盒临时文件（已导出的副本不受影响）：' + t.name :
+          '已移除任务记录（已导出的副本不受影响）：' + t.name;
+      }
+      if (report.failed > 0) {
+        msg = '任务记录已处理，但有 ' + report.failed.toString() + ' 个沙盒文件清理失败（已导出的副本不受影响）';
       }
       this.panNotice = msg;
       this.panTasks = this.pan.taskList();
@@ -2457,6 +2702,12 @@ struct Index {
   }
 
   private async panRetryFailed(): Promise<void> {
+    this.refreshNetworkPolicy(true);
+    if (this.networkBlocked) {
+      this.panNotice = (this.networkBlockedNotice.length > 0 ? this.networkBlockedNotice : '当前网络策略受限，') +
+        '；等待 Wi-Fi 或有线网络后再重试';
+      return;
+    }
     if (!this.panReady) {
       return;
     }
@@ -2475,6 +2726,7 @@ struct Index {
     if (!this.panReady) {
       return;
     }
+    this.panAutoPausedIds.clear();
     try {
       await this.pan.pauseAll();
       this.panNotice = '已暂停全部网盘任务';
@@ -2485,9 +2737,16 @@ struct Index {
   }
 
   private async panResumeAll(): Promise<void> {
+    this.refreshNetworkPolicy(true);
+    if (this.networkBlocked) {
+      this.panNotice = (this.networkBlockedNotice.length > 0 ? this.networkBlockedNotice : '当前网络策略受限，') +
+        '；等待 Wi-Fi 或有线网络后再继续';
+      return;
+    }
     if (!this.panReady) {
       return;
     }
+    this.panAutoPausedIds.clear();
     try {
       await this.pan.resumeAll();
       this.panNotice = '已继续全部网盘任务';
@@ -5765,6 +6024,103 @@ struct Index {
           .fontColor($r('app.color.ds_error_text'))
           .width('100%')
       }
+      if (t.provider === 'torrent') {
+        Row({ space: 8 }) {
+          Button('Tracker' + ((t.trackers ?? []).length > 0 ? (' (' + (t.trackers ?? []).length.toString() + ')') : ''))
+            .height(30)
+            .fontSize(11)
+            .backgroundColor($r('app.color.ds_selected_bg'))
+            .fontColor($r('app.color.ds_primary_text'))
+            .onClick(() => {
+              if (this.trackerTaskId === t.id) {
+                this.trackerTaskId = '';
+              } else {
+                this.trackerTaskId = t.id;
+                this.trackerDraft = (t.trackers ?? []).join('\n');
+                this.trackerNotice = '';
+              }
+            })
+          Text(t.status === 'running' ? '运行中：保存后立即生效' : '未运行：保存后下次启动生效')
+            .fontSize(10)
+            .fontColor($r('app.color.ds_text_tertiary'))
+            .layoutWeight(1)
+        }
+        .width('100%')
+        if (this.trackerTaskId === t.id) {
+          Column({ space: 6 }) {
+            Text('手动 Tracker（每行一个，支持 udp:// http:// https://，自动去重去空白，最多 100 个）')
+              .fontSize(10)
+              .fontColor($r('app.color.ds_text_tertiary'))
+              .width('100%')
+            TextArea({ text: this.trackerDraft, placeholder: 'udp://tracker.example.org:1337/announce' })
+              .height(96)
+              .fontSize(11)
+              .fontColor($r('app.color.ds_text_primary'))
+              .backgroundColor($r('app.color.ds_input_bg'))
+              .width('100%')
+              .onChange((value: string) => {
+                this.trackerDraft = value;
+              })
+            Row({ space: 8 }) {
+              Button('保存并应用')
+                .height(30)
+                .fontSize(11)
+                .enabled(!this.trackerBusy)
+                .onClick(() => {
+                  this.saveTaskTrackers(t);
+                })
+              Button('清空草稿')
+                .height(30)
+                .fontSize(11)
+                .backgroundColor($r('app.color.ds_selected_bg'))
+                .fontColor($r('app.color.ds_primary_text'))
+                .onClick(() => {
+                  this.trackerDraft = '';
+                })
+            }
+            .width('100%')
+            if ((t.trackers ?? []).length > 0) {
+              Text('当前自定义 Tracker（' + (t.trackers ?? []).length.toString() + ' 个）')
+                .fontSize(10)
+                .fontColor($r('app.color.ds_text_body'))
+                .width('100%')
+              ForEach(t.trackers ?? [], (tr: string) => {
+                Row({ space: 6 }) {
+                  Text(tr)
+                    .fontSize(10)
+                    .fontColor($r('app.color.ds_text_body'))
+                    .layoutWeight(1)
+                    .maxLines(2)
+                    .copyOption(CopyOptions.LocalDevice)
+                  Button('删除')
+                    .height(26)
+                    .fontSize(10)
+                    .backgroundColor($r('app.color.ds_error_bg_soft'))
+                    .fontColor($r('app.color.ds_error_text'))
+                    .enabled(!this.trackerBusy)
+                    .onClick(() => {
+                      this.removeTaskTracker(t, tr);
+                    })
+                }
+                .width('100%')
+              }, (tr: string) => tr)
+            } else {
+              Text('当前未设置自定义 Tracker，使用公开列表（私有种子只使用种子自身 Tracker）。')
+                .fontSize(10)
+                .fontColor($r('app.color.ds_text_tertiary'))
+                .width('100%')
+            }
+            if (this.trackerNotice.length > 0) {
+              Text(this.trackerNotice)
+                .fontSize(10)
+                .fontColor($r('app.color.ds_primary_text'))
+                .width('100%')
+            }
+          }
+          .width('100%')
+          .padding({ top: 6, bottom: 6 })
+        }
+      }
       Row({ space: 8 }) {
         if (t.status === 'running' || t.status === 'queued') {
           if (Capabilities.taskActionAllowed('go', 'pause')) {
@@ -5786,7 +6142,7 @@ struct Index {
               .fontColor($r('app.color.ds_error_text'))
               .enabled(this.panBusyTaskId !== t.id)
               .onClick(() => {
-                this.panRemoveTask(t);
+                this.panRequestRemove(t);
               })
           }
         } else if (t.status === 'paused') {
@@ -5809,7 +6165,7 @@ struct Index {
               .fontColor($r('app.color.ds_error_text'))
               .enabled(this.panBusyTaskId !== t.id)
               .onClick(() => {
-                this.panRemoveTask(t);
+                this.panRequestRemove(t);
               })
           }
         } else if (t.status === 'failed') {
@@ -5841,18 +6197,27 @@ struct Index {
             .fontColor($r('app.color.ds_error_text'))
             .enabled(this.panBusyTaskId !== t.id)
             .onClick(() => {
-              this.panRemoveTask(t);
+              this.panRequestRemove(t);
             })
         } else if (t.status === 'completed') {
-          Button('删除任务与文件')
+          Button('移除记录')
+            .height(32)
+            .fontSize(11)
+            .backgroundColor($r('app.color.ds_selected_bg'))
+            .fontColor($r('app.color.ds_primary_text'))
+            .enabled(this.panBusyTaskId !== t.id)
+            .onClick(() => {
+              this.panRequestRemove(t);
+            })
+          Button('删除文件…')
             .height(32)
             .fontSize(11)
             .backgroundColor($r('app.color.ds_error_bg_soft'))
             .fontColor($r('app.color.ds_error_text'))
             .enabled(this.panBusyTaskId !== t.id)
             .onClick(() => {
-              this.panRemoveTask(t);
-            })
+              this.panRequestDelete(t);
+            });
         }
       }
       if (t.status === 'completed' && this.panTaskFiles(t).length > 0) {
@@ -7712,7 +8077,10 @@ struct Index {
               this.panResumeTask(task);
             },
             onPanRemove: (task: PanTaskView) => {
-              this.panRemoveTask(task);
+              this.panRequestRemove(task);
+            },
+            onPanDeleteFile: (task: PanTaskView) => {
+              this.panRequestDelete(task);
             },
             onPanRetry: () => {
               this.panRetryFailed();
@@ -7985,6 +8353,9 @@ struct Index {
             },
             onSpeedIndex: (index: number) => {
               this.panChangeSpeed(index);
+            },
+            onSpeedLimit: (kb: number) => {
+              this.panChangeSpeedKB(kb);
             },
             onPickSaveDir: () => {
               this.pickSaveDir();

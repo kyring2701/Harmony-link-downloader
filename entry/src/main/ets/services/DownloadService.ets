@@ -22,6 +22,7 @@ import {
   RecoveryAction, RecoveryTaskLike, StartOutcome, recoveryPlan, classifyStartAck, planResumeFailure, resolveResumeMode
 } from './ResumePolicy';
 import { canRemoveTaskRecord } from './TaskLifecycle';
+import { planDownloadArtifacts, artifactPreservesNames } from './ArtifactPolicy';
 
 export interface DownloadResult {
   taskId: string;
@@ -56,10 +57,10 @@ export class DownloadService {
     if (blocked) {
       if (changed && this.busy) {
         if (this.activeTaskId.length > 0) {
-          this.store.update(this.activeTaskId, { autoPaused: true });
+          this.store.update(this.activeTaskId, { autoPaused: true, pauseReason: 'network' });
         }
-        this.pauseActive();
-        this.onStatus(notice.length > 0 ? notice : '当前网络策略已暂停下载，等待 Wi-Fi');
+        this.pauseActive('network');
+        this.onStatus(notice.length > 0 ? notice : '当前网络策略已暂停下载，等待 Wi-Fi / 有线');
       }
       return;
     }
@@ -77,7 +78,7 @@ export class DownloadService {
       if (autoIds.length > 0) {
         for (let i = 0; i < autoIds.length; i++) {
           this.resumeTask(autoIds[i]);
-          this.store.update(autoIds[i], { autoPaused: false });
+          this.store.update(autoIds[i], { autoPaused: false, pauseReason: '' });
         }
         this.onStatus('网络已恢复，已继续 ' + autoIds.length.toString() + ' 个因网络策略暂停的任务');
       } else {
@@ -407,10 +408,12 @@ export class DownloadService {
       const dir = data.task_dir ?? '';
       this.store.update(id, {
         state: DownloadTaskState.Paused,
-        status: '已暂停',
+        status: (task && task.pauseReason === 'network') ? '网络策略已暂停，等待 Wi-Fi / 有线' : '已暂停',
         error: '',
         speedBps: 0,
         paused: true,
+        autoPaused: task !== null && task.autoPaused === true,
+        pauseReason: task !== null && (task.pauseReason ?? '').length > 0 ? task.pauseReason : 'user',
         resumable: task !== null && (task.sourceUrl.length > 0 || task.resumeToken.length > 0),
         parseKey: data.key ?? (task ? task.parseKey : ''),
         optionIndex: typeof data.index === 'number' ? data.index : (task ? task.optionIndex : 0),
@@ -503,7 +506,12 @@ export class DownloadService {
     const choice = (typeof data.choice === 'string' && data.choice.length > 0) ? data.choice : (task ? task.choice : '');
     const title = data.title ?? (task ? task.title : (this.activeTitle.length > 0 ? this.activeTitle : '未命名'));
     const parsedSubs: SubFile[] = data.subFiles ?? [];
-    let files = data.files ?? [];
+    const artifactPlan = planDownloadArtifacts({
+      files: data.files ?? [],
+      choice: (typeof data.choice === 'string' && data.choice.length > 0) ? data.choice : (task ? task.choice : ''),
+      gallery: data.artifactGallery === true
+    }, parsedSubs);
+    let files = artifactPlan.files;
     const note = data.note ?? '';
     let taskStatus = '已完成';
     let taskState = DownloadTaskState.Completed;
@@ -588,16 +596,29 @@ export class DownloadService {
         }
         this.mediaCancel = false;
       }
-    } else if (files.length > 1) {
+    } else if (artifactPlan.mergeInputs.length === 2) {
       const dir = data.task_dir ?? (task ? task.outDir : '');
       if (id.length > 0) {
         this.store.update(id, { state: DownloadTaskState.Merging, status: '正在无损合并音视频…', speedBps: 0 });
         this.onTasksChanged();
       }
       try {
-        const result = this.bridge.remux(files[0], files[1], dir + '/merged.mp4');
+        let safe = (title.length > 0 ? title : 'merged').replace(/[\\/:*?"<>|]/g, '_').trim();
+        if (safe.length > 60) {
+          safe = safe.substring(0, 60);
+        }
+        if (safe.length === 0) {
+          safe = 'merged';
+        }
+        let mergedPath = dir + '/' + safe + '.mp4';
+        let ordinal = 1;
+        while (fs.accessSync(mergedPath)) {
+          mergedPath = dir + '/' + safe + ' (' + ordinal.toString() + ').mp4';
+          ordinal++;
+        }
+        const result = this.bridge.remux(artifactPlan.mergeInputs[0], artifactPlan.mergeInputs[1], mergedPath);
         if (result === 'OK') {
-          files = [dir + '/merged.mp4'];
+          files = [mergedPath];
           taskStatus = '已合并音视频';
           merged = true;
         } else {
@@ -632,7 +653,8 @@ export class DownloadService {
         });
         this.onTasksChanged();
       }
-      const exported = await ExportService.exportFiles(files, parsedSubs, title, this.saveDir);
+      const exported = await ExportService.exportFiles(files, parsedSubs, title, this.saveDir,
+        artifactPreservesNames(artifactPlan));
       if (exported.error.length > 0) {
         exportNote = '；自定义目录保存失败: ' + exported.error;
         taskStatus = taskStatus + '（导出失败）';
@@ -658,6 +680,11 @@ export class DownloadService {
         completedAt: Date.now(),
         paused: false,
         resumable: false,
+        artifactGallery: data.artifactGallery === true || artifactPlan.role === 'gallery',
+        galleryNumbers: data.galleryNumbers ?? [],
+        galleryCount: data.galleryCount ?? 0,
+        imageCount: data.imageCount ?? files.length,
+        artifactExt: data.artifactExt ?? '',
         parseKey: key,
         optionIndex: optIndex,
         optionTag: data.tag ?? (task ? task.optionTag : ''),
@@ -1047,15 +1074,17 @@ export class DownloadService {
     this.syncContinuous();
   }
 
-  pauseActive(): void {
+  pauseActive(reason: string = 'user'): void {
     if (!this.busy) {
       return;
     }
     try {
+      this.store.update(this.activeTaskId, {
+        status: '正在暂停…', speedBps: 0, autoPaused: reason === 'network', pauseReason: reason
+      });
       this.bridge.pause();
       this.onStatus('正在暂停…');
       if (this.activeTaskId.length > 0) {
-        this.store.update(this.activeTaskId, { status: '正在暂停…', speedBps: 0 });
         this.persistTasks();
         this.onTasksChanged();
       }
@@ -1096,6 +1125,11 @@ export class DownloadService {
   }
 
   resumeTask(taskId: string): void {
+    if (this.networkBlocked) {
+      this.onStatus((this.networkNotice.length > 0 ? this.networkNotice : '当前网络策略受限，') +
+        '；等待 Wi-Fi / 有线后再继续');
+      return;
+    }
     const task = this.store.get(taskId);
     if (!task) {
       return;
@@ -1128,6 +1162,7 @@ export class DownloadService {
       error: '',
       paused: false,
       autoPaused: false,
+      pauseReason: '',
       resumable: true,
       speedBps: 0
     });
@@ -1230,6 +1265,7 @@ export class DownloadService {
           status: '已暂停',
           paused: true,
           autoPaused: false,
+          pauseReason: 'user',
           speedBps: 0
         });
         changed = true;
@@ -1324,6 +1360,9 @@ export class DownloadService {
     const list = this.store.list();
     for (let i = 0; i < list.length; i++) {
       const t = list[i];
+      if (t.autoPaused === true || t.pauseReason === 'network') {
+        this.store.update(t.id, { autoPaused: false, pauseReason: 'user' });
+      }
       if (t.state === DownloadTaskState.Queued && t.id !== this.activeTaskId) {
         this.store.update(t.id, { status: '排队中（已全部暂停）' });
       }
@@ -1339,6 +1378,11 @@ export class DownloadService {
 
   /** 全部继续：按创建顺序恢复暂停任务，再加入现有队列。 */
   resumeAll(): void {
+    if (this.networkBlocked) {
+      this.onStatus((this.networkNotice.length > 0 ? this.networkNotice : '当前网络策略受限，') +
+        '；等待 Wi-Fi / 有线后再继续');
+      return;
+    }
     this.queuePausedAll = false;
     const paused: DownloadTask[] = [];
     const list = this.store.list();

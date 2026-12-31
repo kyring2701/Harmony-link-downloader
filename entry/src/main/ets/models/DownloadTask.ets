@@ -43,6 +43,7 @@ export interface DownloadTask extends TaskRec {
   paused: boolean;
   /** 因网络策略由系统暂停；仅此类任务在恢复 Wi-Fi 后自动继续。 */
   autoPaused?: boolean;
+  pauseReason?: string;
   resumable: boolean;
   sourceUrl: string;
   parseKey: string;
@@ -51,6 +52,12 @@ export interface DownloadTask extends TaskRec {
   choice: string;
   /** 图文帖选图（逗号分隔的 1 基序号；空 = 全部）。 */
   pick?: string;
+  /** 已完成产物的显式角色与图集序号，重启后仍能区分多图与音视频配对。 */
+  artifactGallery?: boolean;
+  galleryNumbers?: number[];
+  galleryCount?: number;
+  imageCount?: number;
+  artifactExt?: string;
   /** 入队时记录的下载偏好：恢复/重新解析时沿用，不因之后修改全局开关而漂移。 */
   wantSubs?: boolean;
   /** 稳定作品标识与元数据：重新解析后核对仍是原视频，禁止静默换成其它视频。 */
@@ -87,6 +94,7 @@ export interface DownloadTaskPatch {
   completedAt?: number;
   paused?: boolean;
   autoPaused?: boolean;
+  pauseReason?: string;
   resumable?: boolean;
   sourceUrl?: string;
   parseKey?: string;
@@ -94,6 +102,11 @@ export interface DownloadTaskPatch {
   optionTag?: string;
   choice?: string;
   pick?: string;
+  artifactGallery?: boolean;
+  galleryNumbers?: number[];
+  galleryCount?: number;
+  imageCount?: number;
+  artifactExt?: string;
   wantSubs?: boolean;
   videoKey?: string;
   platform?: string;

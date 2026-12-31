@@ -35,6 +35,7 @@ stub('RuntimeCompatStub.cjs', [
   ''
 ].join('\n'));
 const files = [
+  ['services/ArtifactPolicy.ets', 'ArtifactPolicy.cjs'],
   ['services/ResumePolicy.ets', 'ResumePolicy.cjs'],
   ['services/TaskLifecycle.ets', 'TaskLifecycle.cjs'],
   ['models/DownloadTask.ets', 'DownloadTask.cjs'],
@@ -55,6 +56,7 @@ const rewrites = [
   [/require\(["']\.\/ClipService["']\)/g, 'require("./ClipServiceStub.cjs")'],
   [/require\(["']\.\/RuntimeCompat["']\)/g, 'require("./RuntimeCompatStub.cjs")'],
   [/require\(["']\.\/ResumePolicy["']\)/g, 'require("./ResumePolicy.cjs")'],
+  [/require\(["']\.\/ArtifactPolicy["']\)/g, 'require("./ArtifactPolicy.cjs")'],
   [/require\(["']\.\/TaskLifecycle["']\)/g, 'require("./TaskLifecycle.cjs")'],
   [/require\(["']\.\.\/services\/TaskCompat["']\)/g, 'require("./TaskCompatStub.cjs")'],
   [/require\(["']\.\.\/models\/DownloadTask["']\)/g, 'require("./DownloadTask.cjs")'],
@@ -110,7 +112,7 @@ class FakeBridge {
   }
   callText() { return ''; }
   cancel() { return { ok: true }; }
-  pause() { return { ok: true }; }
+  pause() { this.calls.push({ m: 'pause', args: [] }); return { ok: true }; }
 }
 
 function makeTask(id, extra = {}) {
@@ -296,5 +298,38 @@ const callsOf = (bridge, m) => bridge.calls.filter((c) => c.m === m);
   const r = callsOf(bridge, 'restart');
   assert(r.length === 1 && r[0].args[12] === '2,4', 'pick passed to restartDownload', r);
   assert(store.get('r').state === DownloadTaskState.Resolving, 'restart task started');
+}
+// 12) H03/H04：A 手动暂停、B 运行；断网只自动暂停 B，恢复只继续 B，并保留任务级原因。
+{
+  const { bridge, store, svc } = makeService({}, [
+    { id: 'A', extra: { state: DownloadTaskState.Paused, paused: true, autoPaused: false, pauseReason: 'user' } },
+    { id: 'B', extra: { createdAt: Date.now() + 1, resumeMode: 'fresh', resumeToken: 'tok' } }
+  ]);
+  svc.restore();
+  assert(svc.busy && svc.activeTaskId === 'B', 'B active before network loss', svc.activeTaskId);
+  svc.setNetworkBlocked(true, '等待 Wi-Fi / 有线');
+  assert(callsOf(bridge, 'pause').length === 1, 'active B paused through bridge');
+  bridge.events.push({ event: 'paused', task_id: 'B', data: { task_dir: '/data/task-B', key: 'parse:stale', index: 0, choice: 'c-high' } });
+  svc.pollEvents();
+  const bPaused = store.get('B');
+  assert(bPaused.state === DownloadTaskState.Paused && bPaused.autoPaused === true && bPaused.pauseReason === 'network', 'B network reason persisted', bPaused);
+  assert(store.get('A').pauseReason === 'user' && store.get('A').state === DownloadTaskState.Paused, 'A manual pause untouched');
+  svc.setNetworkBlocked(false, '');
+  assert(callsOf(bridge, 'resume').length === 1 && callsOf(bridge, 'resume')[0].args[2] === 'B', 'only B auto resumed', callsOf(bridge, 'resume'));
+  assert(store.get('A').state === DownloadTaskState.Paused && store.get('A').pauseReason === 'user', 'A remains manually paused');
+  assert(store.get('B').autoPaused === false && store.get('B').pauseReason === '', 'B reason cleared on resume');
+}
+// 13) H04：受限期间手动继续/全部继续不产生请求；清除限制后可继续。
+{
+  const { bridge, store, svc } = makeService({}, [
+    { id: 'C', extra: { state: DownloadTaskState.Paused, paused: true, pauseReason: 'user' } }
+  ]);
+  svc.setNetworkBlocked(true, '等待 Wi-Fi / 有线');
+  svc.resumeTask('C');
+  svc.resumeAll();
+  assert(callsOf(bridge, 'resume').length === 0 && store.get('C').state === DownloadTaskState.Paused, 'blocked resume rejected');
+  svc.setNetworkBlocked(false, '');
+  svc.resumeTask('C');
+  assert(callsOf(bridge, 'download').length === 1 && callsOf(bridge, 'download')[0].args[4] === 'C', 'resume works after unblock', bridge.calls);
 }
 console.log('PASS test_resume_service: ' + passed + ' assertions');

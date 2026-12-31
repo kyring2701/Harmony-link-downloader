@@ -139,6 +139,12 @@ export interface PortData extends VideoInfo {
   files?: string[];
   /** 下载完成返回的字幕文件对象（与解析阶段的字幕字符串列表分开，避免类型冲突）。 */
   subFiles?: SubFile[];
+  /** 桥接层显式的图集/产物角色；下载归一化必须保留，供业务层决策。 */
+  artifactGallery?: boolean;
+  galleryNumbers?: number[];
+  galleryCount?: number;
+  imageCount?: number;
+  artifactExt?: string;
   task_dir?: string;
   note?: string;
   cancelled?: boolean;

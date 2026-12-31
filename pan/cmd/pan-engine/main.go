@@ -87,8 +87,12 @@ func main() {
 		fatal("网盘下载核心启动失败：" + err.Error())
 	}
 	c.Telegram.SetEvents(bridge)
+	// 冷启动门禁：界面在拉起引擎前写入标记文件，先于 Start 阻止排队任务产生蜂窝流量。
+	if _, statErr := os.Stat(filepath.Join(*dataDir, "network-blocked.flag")); statErr == nil {
+		c.Queue.SetNetworkBlocked(true)
+	}
 	c.Start()
-	s := &server{core: c, out: out, inflight: map[int64]context.CancelFunc{}}
+	s := &server{core: c, out: out, inflight: map[int64]context.CancelFunc{}, dataDir: *dataDir}
 	s.base, s.stop = context.WithCancel(context.Background())
 	out.send(event{Event: "ready", Data: map[string]any{"version": version, "settings": c.Queue.Settings(), "loginWarning": c.LoginWarning}})
 
@@ -160,28 +164,30 @@ type request struct {
 
 // params 是所有方法参数的并集（各方法只用到其中几个）。
 type params struct {
-	WebResult     xunlei.Result    `json:"webResult"`
-	Text          string           `json:"text"`
-	Link          share.Link       `json:"link"`
-	Pwd           string           `json:"pwd"`
-	SessionID     string           `json:"sessionId"`
-	DirID         string           `json:"dirId"`
-	Entries       []share.Entry    `json:"entries"`
-	SaveDir       string           `json:"saveDir"`
-	Provider      string           `json:"provider"`
-	LoginID       string           `json:"loginId"`
-	QRID          string           `json:"qrId"`
-	Token         string           `json:"token"`
-	ID            string           `json:"id"`
-	IDs           []string         `json:"ids"`
-	DeleteFile    bool             `json:"deleteFile"`
-	Force         bool             `json:"force"`
-	Code          string           `json:"code"`
-	Settings      *config.Settings `json:"settings"`
-	Request       int64            `json:"request"`
-	Sizes         []int64          `json:"sizes"`
-	SpeedBudgetKB *int64           `json:"speedBudgetKB"`
-	Folders       int              `json:"folders"`
+	WebResult      xunlei.Result    `json:"webResult"`
+	Text           string           `json:"text"`
+	Link           share.Link       `json:"link"`
+	Pwd            string           `json:"pwd"`
+	SessionID      string           `json:"sessionId"`
+	DirID          string           `json:"dirId"`
+	Entries        []share.Entry    `json:"entries"`
+	SaveDir        string           `json:"saveDir"`
+	Provider       string           `json:"provider"`
+	LoginID        string           `json:"loginId"`
+	QRID           string           `json:"qrId"`
+	Token          string           `json:"token"`
+	ID             string           `json:"id"`
+	IDs            []string         `json:"ids"`
+	DeleteFile     bool             `json:"deleteFile"`
+	Force          bool             `json:"force"`
+	Code           string           `json:"code"`
+	Settings       *config.Settings `json:"settings"`
+	Request        int64            `json:"request"`
+	Sizes          []int64          `json:"sizes"`
+	SpeedBudgetKB  *int64           `json:"speedBudgetKB"`
+	NetworkBlocked *bool            `json:"blocked"`
+	Folders        int              `json:"folders"`
+	Trackers       []string         `json:"trackers"`
 	// 下载重复时，仅明确同意再下一份才回传之前的批次编号。
 	RepeatBatch string `json:"repeatBatch"`
 	// Telegram
@@ -198,6 +204,7 @@ type params struct {
 type server struct {
 	core         *core.Core
 	out          *writer
+	dataDir      string
 	base         context.Context
 	stop         context.CancelFunc
 	mu           sync.Mutex
@@ -411,6 +418,9 @@ var methods = map[string]method{
 	"retryFailed": {inline: true, run: func(s *server, ctx context.Context, p params) (any, error) {
 		return s.core.Queue.RetryFailed(), nil
 	}},
+	"setTrackers": {inline: false, run: func(s *server, ctx context.Context, p params) (any, error) {
+		return s.core.Queue.SetTaskTrackers(p.ID, p.Trackers)
+	}},
 	"getSettings": {inline: false, run: func(s *server, ctx context.Context, p params) (any, error) {
 		return s.core.Queue.Settings(), nil
 	}},
@@ -526,6 +536,22 @@ var ohosMethods = map[string]method{
 			return nil, errors.New("缺少 speedBudgetKB")
 		}
 		s.core.Queue.SetSpeedBudgetKB(*p.SpeedBudgetKB)
+		return nil, nil
+	}},
+	"setNetworkBlocked": {inline: true, run: func(s *server, ctx context.Context, p params) (any, error) {
+		if p.NetworkBlocked == nil {
+			return nil, errors.New("缺少 blocked")
+		}
+		blocked := *p.NetworkBlocked
+		s.core.Queue.SetNetworkBlocked(blocked)
+		flagPath := filepath.Join(s.dataDir, "network-blocked.flag")
+		if blocked {
+			if err := os.WriteFile(flagPath, []byte("1\n"), 0o600); err != nil {
+				return nil, errors.New("无法保存网络策略状态")
+			}
+		} else if err := os.Remove(flagPath); err != nil && !os.IsNotExist(err) {
+			return nil, errors.New("无法清除网络策略状态")
+		}
 		return nil, nil
 	}},
 }

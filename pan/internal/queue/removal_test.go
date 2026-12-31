@@ -122,3 +122,69 @@ func TestRemovalReportRunning(t *testing.T) {
 	}
 	sameFile(t, user, []byte("keep"))
 }
+
+func TestRemovalAllStatesKeepCompletedAndRestart(t *testing.T) {
+	dataDir, dl := t.TempDir(), t.TempDir()
+	m := newManager(t, dataDir, dl, nil, nil)
+	statuses := map[string]Status{
+		"done": StatusCompleted, "failed": StatusFailed, "paused": StatusPaused,
+		"running": StatusRunning, "queued": StatusQueued,
+	}
+	checksums := map[string][]byte{}
+	for id, st := range statuses {
+		task := &Task{ID: id, Name: id, FilePath: filepath.Join(dl, id), Status: st, Tracking: true}
+		path := task.FilePath
+		if st != StatusCompleted {
+			path = task.workingPath()
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		content := []byte("content-" + id)
+		if err := os.WriteFile(path, content, 0600); err != nil {
+			t.Fatal(err)
+		}
+		checksums[id] = content
+		f, ok := identify(path, "", false)
+		if !ok {
+			t.Fatal("登记文件失败", id)
+		}
+		task.Outputs = []OutputFile{f}
+		m.mu.Lock()
+		m.tasks[id] = task
+		m.order = append(m.order, id)
+		m.mu.Unlock()
+	}
+	if err := m.flush(); err != nil {
+		t.Fatal(err)
+	}
+	// 重复 ID 与多选批次：除请求保留的成品外，其余记录及未完成临时文件一并清理。
+	report, err := m.RemoveManyWithReport(context.Background(), []string{"done", "failed", "paused", "running", "queued", "done", "unknown"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Kept != 1 || report.Deleted != 4 || len(report.Items) != 5 {
+		t.Fatalf("状态清理统计不符: %+v", report)
+	}
+	donePath := filepath.Join(dl, "done")
+	sameFile(t, donePath, checksums["done"])
+	for id, st := range statuses {
+		if st == StatusCompleted {
+			continue
+		}
+		task := &Task{ID: id, FilePath: filepath.Join(dl, id), Status: st}
+		if _, err := os.Lstat(task.workingPath()); !os.IsNotExist(err) {
+			t.Fatalf("未完成临时文件未清理 %s: %v", id, err)
+		}
+	}
+	m.Close()
+	// 重启后已完成记录不再出现，但原文件与内容校验值保持不变。
+	m2 := newManager(t, dataDir, dl, nil, nil)
+	defer m2.Close()
+	for _, id := range []string{"done", "failed", "paused", "running", "queued"} {
+		if _, err := m2.Get(id); err == nil {
+			t.Fatalf("重启后仍存在已移除任务 %s", id)
+		}
+	}
+	sameFile(t, donePath, checksums["done"])
+}

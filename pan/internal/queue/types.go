@@ -36,6 +36,11 @@ type SpeedLimiter interface {
 	SetSpeedLimit(bytesPerSec int64) // 0 表示不限速
 }
 
+// TrackerSetter 由支持按任务管理 Tracker 的引擎实现（BT / 磁力）：运行中的种子立即热更新。
+type TrackerSetter interface {
+	SetTaskTrackers(source json.RawMessage, trackers []string) error
+}
+
 // Finisher 由需要善后的平台实现：任务完成或被删除后调用（例如删除临时转存到网盘里的文件）。
 // 没有需要清理的东西时应直接返回 nil。
 type Finisher interface {
@@ -112,36 +117,40 @@ type Task struct {
 	FinishedAt   int64           `json:"finishedAt,omitempty"`
 	Due          int64           `json:"due,omitempty"` // 来源大概什么时候会消失（毫秒时间戳），0 表示不会。快消失的先下
 	State        engine.State    `json:"state"`
-	Cleaned      bool            `json:"cleaned,omitempty"`  // 善后（如删除临时转存的文件）已做或已交给待清理清单
-	Verified     string          `json:"verified,omitempty"` // 下载后校验通过时的校验方式（如 “MD5”），空表示平台没有提供校验信息
+	Cleaned      bool            `json:"cleaned,omitempty"`     // 善后（如删除临时转存的文件）已做或已交给待清理清单
+	Verified     string          `json:"verified,omitempty"`    // 下载后校验通过时的校验方式（如 “MD5”），空表示平台没有提供校验信息
+	PauseReason  string          `json:"pauseReason,omitempty"` // user | network
+	Trackers     []string        `json:"trackers,omitempty"`    // 用户自定义 Tracker（BT/磁力），按任务持久化
 }
 
 // TaskView 是给界面显示的任务信息。
 type TaskView struct {
-	BatchID    string       `json:"batchId,omitempty"`
-	BatchSize  int          `json:"batchSize,omitempty"`
-	Notice     string       `json:"notice,omitempty"`
-	Outputs    []OutputFile `json:"outputs,omitempty"`
-	ID         string       `json:"id"`
-	Provider   string       `json:"provider"`
-	Name       string       `json:"name"`
-	SaveDir    string       `json:"saveDir"`
-	FilePath   string       `json:"filePath"`
-	Size       int64        `json:"size"`       // 小于 0 表示未知
-	Downloaded int64        `json:"downloaded"` // 已下载字节
-	Status     Status       `json:"status"`
-	Phase      string       `json:"phase"` // 当前阶段的文字说明
-	Error      string       `json:"error"`
-	Code       string       `json:"code,omitempty"`
-	NeedLogin  bool         `json:"needLogin,omitempty"` // 失败是因为没登录或登录失效
-	Speed      int64        `json:"speed"`               // 字节/秒
-	ETA        int64        `json:"eta"`                 // 剩余秒数，-1 表示未知
-	Conns      int          `json:"conns"`               // 正在传输的连接数
-	CreatedAt  int64        `json:"createdAt"`
-	FinishedAt int64        `json:"finishedAt"`
-	RetryAt    int64        `json:"retryAt"`         // 自动重试的时间（毫秒时间戳），0 表示不会自动重试
-	Verified   string       `json:"verified"`        // 校验通过时的校验方式（如 “MD5”），空表示没有校验
-	Files      int          `json:"files,omitempty"` // 任务里的文件数（BT 种子），0 表示一个文件
+	BatchID     string       `json:"batchId,omitempty"`
+	BatchSize   int          `json:"batchSize,omitempty"`
+	Notice      string       `json:"notice,omitempty"`
+	Outputs     []OutputFile `json:"outputs,omitempty"`
+	ID          string       `json:"id"`
+	Provider    string       `json:"provider"`
+	Name        string       `json:"name"`
+	SaveDir     string       `json:"saveDir"`
+	FilePath    string       `json:"filePath"`
+	Size        int64        `json:"size"`       // 小于 0 表示未知
+	Downloaded  int64        `json:"downloaded"` // 已下载字节
+	Status      Status       `json:"status"`
+	Phase       string       `json:"phase"` // 当前阶段的文字说明
+	Error       string       `json:"error"`
+	Code        string       `json:"code,omitempty"`
+	NeedLogin   bool         `json:"needLogin,omitempty"` // 失败是因为没登录或登录失效
+	Speed       int64        `json:"speed"`               // 字节/秒
+	ETA         int64        `json:"eta"`                 // 剩余秒数，-1 表示未知
+	Conns       int          `json:"conns"`               // 正在传输的连接数
+	CreatedAt   int64        `json:"createdAt"`
+	FinishedAt  int64        `json:"finishedAt"`
+	RetryAt     int64        `json:"retryAt"`         // 自动重试的时间（毫秒时间戳），0 表示不会自动重试
+	Verified    string       `json:"verified"`        // 校验通过时的校验方式（如 “MD5”），空表示没有校验
+	Files       int          `json:"files,omitempty"` // 任务里的文件数（BT 种子），0 表示一个文件
+	PauseReason string       `json:"pauseReason,omitempty"`
+	Trackers    []string     `json:"trackers,omitempty"`
 }
 
 // ProgressItem 是一个运行中任务的实时进度。

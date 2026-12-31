@@ -1,5 +1,13 @@
 # 开发状态
 
+## 2026-12-31 · R8.3 限速控件与 BT Tracker 管理
+
+- **下载设置限速**：`DownloadsSettingsPage.ets` 由 8 档下拉改为滑块（0–20480 KB/s，步进 64）+ 数值输入 + KB/s / MB/s 切换 + 不限速按钮 + 应用；`Index.ets` 新增 `panChangeSpeedKB(kb)`，校验 `Capabilities.settingAccepts('speedLimitKB', kb)`（0–1048576）后写入、持久化 `PanSettings` 并立即 `syncSpeedBudget(true)` 下发两引擎；修复双引擎并发时总限速 1 KB/s 被拆成 Go=0（不限速）的问题（最小自定义值 2 KB/s）。`SettingsPage.ets` 透传 `onSpeedLimit`。
+- **BT Tracker 管理**：Go 队列新增 `Task.Trackers` / `TaskView.Trackers` 与 `TrackerSetter` 接口（`pan/internal/queue/trackers.go`，`NormalizeTrackers` 支持多行/逗号、去空白、仅保留 udp/http/https、去重、上限 100、`SetTaskTrackers` 落盘）；`pan/internal/provider/torrent/torrent.go` 的 `taskSource` 携带 Trackers，`Manager` 维护运行中种子句柄 `live`，`applyLiveTrackers` 用种子自身 Tracker + 用户 Tracker + 公开列表（私有种子不加公开）经 `t.ModifyTrackers` 热更新；`pan/cmd/pan-engine/main.go` 新增 `setTrackers` 方法。ArkTS 侧 `PanModels.ets`/`TaskCompat.ets`/`PanService.ets` 接通，`Index.ets` 的 BT 任务卡新增 Tracker 面板（多行草稿、保存并应用、逐项删除、数量徽标与状态）。
+- **构建与自动化验证**：`python3 tools/host_compat.py --check` OK（Go methods 57）；Go `go build ./internal/queue/ ./internal/provider/torrent/ ./cmd/pan-engine/` 通过；新增 `pan/internal/queue/trackers_test.go` 3 项测试通过；`tools/build_quiet.sh` 成功，HAP `entry/build/default/outputs/default/entry-default-unsigned.hap` 70,234,166 bytes；`update_progress.py --check`、`check_parity.py` 通过；node 测试（artifacts 24、asset_key 33、compat 215、r6 27、resume_policy 37、resume_service 52、store 54、task_lifecycle 44）与 python 测试（bridge 43、r82_retry、r82_filename、contracts）全部通过。
+- **模拟器验证**：HVD `mt`（API 26，ARM64）冷启动后 `127.0.0.1:5555` 在线，新 HAP `install -r` 覆盖安装成功并启动（pid 4352），首页布局含“下载/历史/粘贴/解析”。**仅做了安装与启动验证**：限速滑块/数值输入、Tracker 面板与运行中热更新的模拟器端交互与真实下载回归尚未逐项实测，不能视为已验证通过。
+- **未完成**：H01–H30 的逐项修复与回归未在本轮逐一重新核验，仍以 [BUGS.md](BUGS.md) 为准。
+
 ## 2026-12-31 · R8.2 发布后复查
 
 版本基线 8f81f0c。当前优先排查 [H01–H04](BUGS.md)，尤其是移除记录请求同时删除成品。进度台账更新于 12 月 30 日，仅调整展示，不改变功能评分。补齐续传测试依赖。后续按[发布规范](RELEASING.md)记录证据。

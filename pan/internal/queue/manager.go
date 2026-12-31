@@ -78,6 +78,7 @@ type Manager struct {
 	cleanups       []Cleanup // 失败待重试的善后工作（例如删除网盘里的临时文件）
 	cleanupRunning bool      // 正在重试的清理记录仍留在 cleanups，防止崩溃丢失
 	started        bool
+	networkBlocked bool // 仅 Wi-Fi/省流量门禁：阻断启动、重试、继续与批次添加
 	closed         bool
 	closeOnce      sync.Once
 	closeDone      chan struct{}
@@ -334,6 +335,12 @@ func (m *Manager) addBatch(reqs []AddRequest, key string) (added []TaskView, err
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	errs = make([]error, len(reqs))
+	if m.networkBlocked {
+		for i := range errs {
+			errs[i] = errors.New("当前为仅 Wi-Fi / 省流量策略，等待 Wi-Fi 或有线网络后再新建下载")
+		}
+		return nil, errs
+	}
 	start := len(m.order)
 	for i, req := range reqs {
 		errs[i] = m.addLocked(req)
@@ -426,6 +433,9 @@ func (m *Manager) Pause(id string) error {
 	if t == nil {
 		return ErrNotFound
 	}
+	if t.Status == StatusRunning || t.Status == StatusQueued || (t.Status == StatusFailed && t.RetryAt != 0) {
+		t.PauseReason = "user"
+	}
 	m.pauseLocked(t)
 	m.scheduleLocked()
 	return nil
@@ -460,6 +470,9 @@ func (m *Manager) pauseLocked(t *Task) {
 func (m *Manager) Resume(id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.networkBlocked {
+		return errors.New("当前为仅 Wi-Fi / 省流量策略，等待 Wi-Fi 或有线网络后再继续")
+	}
 	t := m.tasks[id]
 	if t == nil {
 		return ErrNotFound
@@ -474,6 +487,7 @@ func (m *Manager) resumeLocked(t *Task) bool {
 	if t.Status != StatusPaused && t.Status != StatusFailed {
 		return false
 	}
+	t.PauseReason = ""
 	if t.Status == StatusFailed {
 		t.AutoRetries = 0
 	}
@@ -566,14 +580,49 @@ func (m *Manager) PauseAll() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, id := range m.order {
-		m.pauseLocked(m.tasks[id])
+		t := m.tasks[id]
+		if t != nil && (t.Status == StatusRunning || t.Status == StatusQueued || (t.Status == StatusFailed && t.RetryAt != 0)) {
+			t.PauseReason = "user"
+		}
+		m.pauseLocked(t)
 	}
+}
+
+// SetNetworkBlocked 设置进程内网络门禁；开启时暂停全部活动任务并阻止调度，直至明确解除。
+func (m *Manager) SetNetworkBlocked(blocked bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.networkBlocked == blocked {
+		return
+	}
+	m.networkBlocked = blocked
+	if blocked {
+		for _, id := range m.order {
+			if t := m.tasks[id]; t != nil {
+				if t.Status == StatusRunning || t.Status == StatusQueued || (t.Status == StatusFailed && t.RetryAt != 0) {
+					t.PauseReason = "network"
+				}
+				m.pauseLocked(t)
+			}
+		}
+	}
+	m.scheduleLocked()
+}
+
+// NetworkBlocked 返回当前网络门禁状态。
+func (m *Manager) NetworkBlocked() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.networkBlocked
 }
 
 // ResumeAll 继续所有已暂停和失败的任务。
 func (m *Manager) ResumeAll() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.networkBlocked {
+		return
+	}
 	for _, id := range m.order {
 		m.resumeLocked(m.tasks[id])
 	}
@@ -605,6 +654,9 @@ func (m *Manager) ClearCompleted() {
 func (m *Manager) RetryFailed() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.networkBlocked {
+		return 0
+	}
 	n := 0
 	for _, id := range m.order {
 		if t := m.tasks[id]; t.Status == StatusFailed && m.resumeLocked(t) {
@@ -694,7 +746,7 @@ func (m *Manager) settingsPath() string { return filepath.Join(m.dataDir, "setti
 func (m *Manager) tasksPath() string    { return filepath.Join(m.dataDir, "tasks.json") }
 
 func (m *Manager) scheduleLocked() {
-	if !m.started || m.closed || len(m.jobs) >= m.settings.MaxConcurrent {
+	if !m.started || m.closed || m.networkBlocked || len(m.jobs) >= m.settings.MaxConcurrent {
 		return
 	}
 	// 定时器触发后，排队中和正在试连的任务仍没有拿到数据，不能把它们当作网络已恢复。
@@ -1477,26 +1529,28 @@ func (m *Manager) pathTaken(self string) func(string) bool {
 
 func (m *Manager) viewLocked(t *Task) TaskView {
 	v := TaskView{
-		BatchID:    t.BatchID,
-		BatchSize:  t.BatchSize,
-		Notice:     t.Notice,
-		ID:         t.ID,
-		Provider:   t.Provider,
-		Name:       t.Name,
-		SaveDir:    t.SaveDir,
-		FilePath:   t.FilePath,
-		Size:       t.Size,
-		Downloaded: t.Downloaded,
-		Status:     t.Status,
-		Error:      t.Error,
-		Code:       t.Code,
-		NeedLogin:  t.NeedLogin,
-		ETA:        -1,
-		CreatedAt:  t.CreatedAt,
-		FinishedAt: t.FinishedAt,
-		RetryAt:    t.RetryAt,
-		Verified:   t.Verified,
-		Files:      t.Files,
+		BatchID:     t.BatchID,
+		BatchSize:   t.BatchSize,
+		Notice:      t.Notice,
+		ID:          t.ID,
+		Provider:    t.Provider,
+		Name:        t.Name,
+		SaveDir:     t.SaveDir,
+		FilePath:    t.FilePath,
+		Size:        t.Size,
+		Downloaded:  t.Downloaded,
+		Status:      t.Status,
+		Error:       t.Error,
+		Code:        t.Code,
+		NeedLogin:   t.NeedLogin,
+		ETA:         -1,
+		CreatedAt:   t.CreatedAt,
+		FinishedAt:  t.FinishedAt,
+		RetryAt:     t.RetryAt,
+		Verified:    t.Verified,
+		Files:       t.Files,
+		PauseReason: t.PauseReason,
+		Trackers:    append([]string(nil), t.Trackers...),
 	}
 	if t.Status == StatusQueued && t.waitPhase != "" && t.RetryAt != 0 {
 		v.Status = StatusRunning

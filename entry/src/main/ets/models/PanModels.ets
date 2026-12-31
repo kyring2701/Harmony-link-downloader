@@ -49,12 +49,15 @@ export interface PanTaskView {
   createdAt: number;
   finishedAt: number;
   retryAt: number;
+  pauseReason?: string;
   verified: string;
   files?: number;
   batchId?: string;
   batchSize?: number;
   notice?: string;
   outputs?: PanOutputFile[];
+  /** 用户按任务自定义的 BT Tracker 列表（BT / 磁力任务）。 */
+  trackers?: string[];
 }
 
 export interface PanProgressItem {
@@ -226,6 +229,11 @@ export interface PanStageNoteParams {
   sessionId: string;
   sizes: number[];
   folders: number;
+}
+
+export interface PanTrackerParams {
+  id: string;
+  trackers: string[];
 }
 
 export interface PanManyIdsParams {

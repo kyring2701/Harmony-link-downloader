@@ -27,11 +27,11 @@ const compile = (rel, out, rewrite = []) => {
 };
 fs.writeFileSync(path.join(outDir, 'NetStub.cjs'), [
   'const c = {',
-  '  NetBearType: { BEARER_WIFI: 1, BEARER_ETHERNET: 3 },',
+  '  NetBearType: { BEARER_CELLULAR: 0, BEARER_WIFI: 1, BEARER_ETHERNET: 3, BEARER_VPN: 4 },',
   '  mode: "wifi",',
   '  getDefaultNetSync() {',
   '    if (c.mode === "none") return { netId: 0 };',
-  '    if (c.mode === "throw") throw new Error("denied");',
+  '    if (c.mode === "throw") { const e = new Error("secret /data/path"); e.code = 201; throw e; }',
   '    return { netId: 1 };',
   '  },',
   '  getNetCapabilitiesSync() {',
@@ -86,13 +86,23 @@ net.mode = 'cellular';
 snap = N.currentNetworkSnapshot();
 assert(snap.known && snap.connected && !snap.wifi, 'snapshot cellular', snap);
 net.mode = 'ethernet';
-assert(N.currentNetworkSnapshot().wifi, 'ethernet treated as unmetered');
+snap = N.currentNetworkSnapshot();
+assert(!snap.wifi && snap.kind === 'ethernet', 'ethernet distinguished from wifi', snap);
+assert(N.wifiOnlyAllows(snap, true), 'ethernet allowed as unmetered');
+net.mode = 'vpn';
+snap = N.currentNetworkSnapshot();
+assert(!snap.wifi && snap.kind === 'vpn', 'vpn distinguished', snap);
+assert(!N.wifiOnlyAllows(snap, true) && N.networkPolicyNotice(snap, true).indexOf('VPN') >= 0, 'vpn blocked conservatively');
+assert(!N.networkPolicyAllows({ known: true, connected: true, wifi: true, kind: 'wifi' }, false, true) === false, 'data saver allows wifi');
+assert(!N.networkPolicyAllows({ known: true, connected: true, wifi: false, kind: 'cellular' }, false, true), 'data saver blocks cellular');
 net.mode = 'none';
 snap = N.currentNetworkSnapshot();
 assert(snap.known && !snap.connected, 'no default network is known offline', snap);
 net.mode = 'throw';
 snap = N.currentNetworkSnapshot();
-assert(!snap.known && !snap.connected && !snap.wifi, 'platform error degrades to unknown', snap);
+assert(!snap.known && !snap.connected && !snap.wifi && snap.kind === 'unknown', 'platform error degrades to unknown', snap);
+assert(snap.errorCode === 'ERR_201', 'error code sanitized numeric', snap);
+assert(N.sanitizeNetworkErrorCode(new Error('raw secret')) === 'ERR_UNKNOWN', 'raw error text not leaked');
 
 // 图文归一化：丢弃空 URL，补齐缩略图/扩展名/实况字段，并通过 parse 输出保留。
 const gal = R.normalizeGallery([

@@ -31,6 +31,7 @@ interface RawTask {
   completedAt?: number;
   paused?: boolean;
   autoPaused?: boolean;
+  pauseReason?: string;
   resumable?: boolean;
   sourceUrl?: string;
   parseKey?: string;
@@ -38,6 +39,11 @@ interface RawTask {
   optionTag?: string;
   choice?: string;
   pick?: string;
+  artifactGallery?: boolean;
+  galleryNumbers?: number[];
+  galleryCount?: number;
+  imageCount?: number;
+  artifactExt?: string;
   wantSubs?: boolean;
   videoKey?: string;
   platform?: string;
@@ -120,6 +126,7 @@ function normalize(raw: RawTask, index: number): DownloadTask {
       state === DownloadTaskState.Cancelled ? time : 0),
     paused: raw.paused ?? false,
     autoPaused: raw.autoPaused ?? false,
+    pauseReason: raw.pauseReason === 'network' || raw.pauseReason === 'user' ? raw.pauseReason : '',
     resumable: raw.resumable ?? false,
     sourceUrl: raw.sourceUrl ?? '',
     parseKey: raw.parseKey ?? '',
@@ -127,6 +134,11 @@ function normalize(raw: RawTask, index: number): DownloadTask {
     optionTag: raw.optionTag ?? '',
     choice: raw.choice ?? '',
     pick: raw.pick ?? '',
+    artifactGallery: raw.artifactGallery ?? false,
+    galleryNumbers: raw.galleryNumbers ?? [],
+    galleryCount: raw.galleryCount ?? 0,
+    imageCount: raw.imageCount ?? 0,
+    artifactExt: raw.artifactExt ?? '',
     wantSubs: raw.wantSubs,
     videoKey: raw.videoKey ?? '',
     platform: raw.platform ?? '',
@@ -162,6 +174,7 @@ function applyPatch(task: DownloadTask, patch: DownloadTaskPatch): DownloadTask 
     completedAt: patch.completedAt ?? task.completedAt,
     paused: patch.paused ?? task.paused,
     autoPaused: patch.autoPaused ?? task.autoPaused ?? false,
+    pauseReason: patch.pauseReason ?? task.pauseReason ?? '',
     resumable: patch.resumable ?? task.resumable,
     sourceUrl: patch.sourceUrl ?? task.sourceUrl,
     parseKey: patch.parseKey ?? task.parseKey,
@@ -169,6 +182,11 @@ function applyPatch(task: DownloadTask, patch: DownloadTaskPatch): DownloadTask 
     optionTag: patch.optionTag ?? task.optionTag,
     choice: patch.choice ?? task.choice,
     pick: patch.pick ?? task.pick ?? '',
+    artifactGallery: patch.artifactGallery ?? task.artifactGallery ?? false,
+    galleryNumbers: patch.galleryNumbers ?? task.galleryNumbers ?? [],
+    galleryCount: patch.galleryCount ?? task.galleryCount ?? 0,
+    imageCount: patch.imageCount ?? task.imageCount ?? 0,
+    artifactExt: patch.artifactExt ?? task.artifactExt ?? '',
     wantSubs: patch.wantSubs ?? task.wantSubs,
     videoKey: patch.videoKey ?? task.videoKey ?? '',
     platform: patch.platform ?? task.platform ?? '',

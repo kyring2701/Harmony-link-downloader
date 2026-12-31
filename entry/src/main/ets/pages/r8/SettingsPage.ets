@@ -77,6 +77,7 @@ export struct SettingsPage {
   onAudioOnly: (value: boolean) => void = (value: boolean) => {};
   onAudioQuality: (value: string) => void = (value: string) => {};
   onSpeedIndex: (index: number) => void = (index: number) => {};
+  onSpeedLimit: (kb: number) => void = (kb: number) => {};
   onPickSaveDir: () => void = () => {};
   onResetSaveDir: () => void = () => {};
   onOpenFiles: () => void = () => {};
@@ -148,6 +149,9 @@ export struct SettingsPage {
         },
         onSpeedIndex: (index: number) => {
           this.onSpeedIndex(index);
+        },
+        onSpeedLimit: (kb: number) => {
+          this.onSpeedLimit(kb);
         }
       })
     } else if (this.section === 'storage') {

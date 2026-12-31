@@ -213,19 +213,38 @@ def device_summary(data: dict) -> str:
 
 
 def render_readme_stats(data: dict, s: dict) -> str:
-    return "\n".join([
-        f"![当前计划实现进度 {fmt_pct(s['plan_pct'])}](docs/assets/porting-progress-compact.svg)",
+    def bar(percent: float) -> str:
+        # One cell per 5 percentage points. Numbers remain authoritative.
+        n = int(percent / 5 + 0.5)
+        return "`" + "█" * n + "░" * (20 - n) + "`"
+
+    lines = [
+        f"**计划内实现 {fmt_pct(s['plan_pct'])}**　{bar(s['plan_pct'])}",
         "",
-        "| 完整实现 | 部分实现 | 待实现 |",
-        "| :---: | :---: | :---: |",
-        f"| **{s['impl']['complete']}** | **{s['impl']['partial']}** | **{s['impl']['none']}** |",
+        f"已完整实现 **{s['impl']['complete']}** 项，部分实现 **{s['impl']['partial']}** 项，未实现 **{s['impl']['none']}** 项。"
+        f"全部 {s['total']} 项中有 {s['deferred']} 项暂缓。",
         "",
-        f"原版共 {s['total']} 项，覆盖率 {fmt_pct(s['full_pct'])}；模拟器完整验证 {s['sim']['verified']} 项，真机逐项证据 {s['dev']['verified']} 项。暂缓 {s['deferred']} 项包含在总数中。",
+        "| 统计范围 | 结果 | 比例 |",
+        "| --- | ---: | ---: |",
+        f"| 计划内加权实现 | {fmt_score(s['plan_score'])} / {s['plan_n']} | **{fmt_pct(s['plan_pct'])}** |",
+        f"| 全部加权实现 | {fmt_score(s['full_score'])} / {s['total']} | {fmt_pct(s['full_pct'])} |",
+        f"| 累计完整验证 | {s['verified']} / {s['total']} | {fmt_pct(s['verify_pct'])} |",
+        f"| 真机逐项验证 | {s['dev']['verified']} / {s['total']} | {fmt_pct(pct(s['dev']['verified'], s['total']))} |",
         "",
-        f"> {device_summary(data)}",
+        f"[台账](docs/porting_status.json)更新于 {data['updated']}。完整实现计 1，部分计 0.5，未实现计 0。"
+        "验证按历次模拟器或真机完整通过的功能去重，当前版本的回归范围见更新日志。",
         "",
-        f"进度按计划内 {s['plan_n']} 项加权计算（完整=1、部分=0.5、未实现=0），并非工时完成率。",
-    ])
+        "<details>",
+        "<summary>展开查看各模块的实现与验证情况</summary>",
+        "",
+        "| 模块 | 完整 | 部分 | 未实现 | 加权实现 | 模拟器通过 |",
+        "| --- | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for m in s["modules"]:
+        counts = m["impl"]
+        lines.append(f"| {md_cell(m['name'])} | {counts['complete']} | {counts['partial']} | {counts['none']} | "
+                     f"{fmt_pct(m['pct'])} | {m['sim_verified']} / {m['n']} |")
+    return "\n".join(lines + ["", "</details>"])
 
 
 def render_compact_svg(data: dict, s: dict) -> str:
@@ -247,7 +266,7 @@ def render_compact_svg(data: dict, s: dict) -> str:
 
 
 def render_readme_features(data: dict) -> str:
-    return "[完整功能清单](docs/FEATURES.md) · [逐项验证与源码对照](docs/PARITY.md) · [模块进度图](docs/assets/module-progress.svg)"
+    return "[完整功能清单](docs/FEATURES.md) · [逐项验证与源码对照](docs/PARITY.md)"
 
 
 def render_full_features(data: dict) -> str:
